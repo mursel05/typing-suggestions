@@ -7,7 +7,7 @@ mod overlay;
 mod shared;
 mod tray;
 
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
 
 use anyhow::Context;
@@ -65,11 +65,11 @@ fn init_logging(paths: &AppPaths) -> anyhow::Result<()> {
     } else {
         LevelFilter::Info
     };
-    WriteLogger::init(
-        level,
-        simplelog::Config::default(),
-        File::create(&paths.log)?,
-    )?;
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&paths.log)?;
+    WriteLogger::init(level, simplelog::Config::default(), file)?;
     Ok(())
 }
 

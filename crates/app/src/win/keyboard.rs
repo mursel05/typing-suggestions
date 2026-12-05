@@ -9,8 +9,8 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VIRTUAL_KEY, VK_BACK,
     VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_INSERT, VK_LCONTROL,
-    VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RETURN,
-    VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
+    VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PACKET, VK_PRIOR, VK_RCONTROL,
+    VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
@@ -27,6 +27,7 @@ const TO_UNICODE_KEEP_KEYBOARD_STATE: u32 = 0x4;
 
 thread_local! {
     static SWALLOW_TAB_UP: Cell<bool> = const { Cell::new(false) };
+    static PENDING_HIGH_SURROGATE: Cell<Option<u16>> = const { Cell::new(None) };
 }
 
 pub struct HookThread {
@@ -169,12 +170,32 @@ fn handle_key(message: u32, info: &KBDLLHOOKSTRUCT) -> bool {
         return false;
     }
 
+    if vk == VK_PACKET {
+        if let Some(c) = unicode_packet(info.scanCode as u16) {
+            state.push(Input::Char(c));
+        }
+        return false;
+    }
+
     if let Some(input) = classify(vk, info.scanCode, modifiers) {
         for event in input {
             state.push(event);
         }
     }
     false
+}
+
+fn unicode_packet(unit: u16) -> Option<char> {
+    if (0xD800..0xDC00).contains(&unit) {
+        PENDING_HIGH_SURROGATE.with(|pending| pending.set(Some(unit)));
+        return None;
+    }
+    let high = PENDING_HIGH_SURROGATE.with(Cell::take);
+    let units: Vec<u16> = high.into_iter().chain(Some(unit)).collect();
+    char::decode_utf16(units)
+        .filter_map(Result::ok)
+        .last()
+        .filter(|c| !c.is_control())
 }
 
 fn is_modifier(vk: VIRTUAL_KEY) -> bool {
