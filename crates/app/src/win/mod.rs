@@ -16,7 +16,9 @@ use engine::{AppPaths, Config};
 use simplelog::{LevelFilter, WriteLogger};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
-use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows::Win32::System::Console::{
+    ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -47,7 +49,11 @@ pub fn main() -> anyhow::Result<()> {
 }
 
 fn attach_console() {
-    let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    let inherited = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) }
+        .is_ok_and(|handle| !handle.is_invalid() && !handle.0.is_null());
+    if !inherited {
+        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
 }
 
 fn init_logging(paths: &AppPaths) -> anyhow::Result<()> {
