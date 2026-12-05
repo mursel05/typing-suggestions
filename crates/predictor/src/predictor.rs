@@ -82,6 +82,10 @@ impl Predictor {
         self.model.learn(text);
     }
 
+    pub fn learn_after(&mut self, context: &str, text: &str) {
+        self.model.learn_after(context, text);
+    }
+
     pub fn prune_if_larger_than(&mut self, max_ngram_entries: usize) -> bool {
         if self.model.ngram_entries() <= max_ngram_entries {
             return false;

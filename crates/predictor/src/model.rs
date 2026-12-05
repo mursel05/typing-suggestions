@@ -115,7 +115,29 @@ impl Model {
     }
 
     pub fn learn(&mut self, text: &str) {
-        let mut context = [BOS, BOS];
+        self.learn_tokens([BOS, BOS], text);
+    }
+
+    pub fn learn_after(&mut self, context: &str, text: &str) {
+        let initial = self.context_state(context);
+        self.learn_tokens(initial, text);
+    }
+
+    fn context_state(&mut self, context: &str) -> [WordId; 2] {
+        let mut state = [BOS, BOS];
+        for token in tokenize(context) {
+            match token {
+                Token::Word(word) if is_learnable(word) => {
+                    state = [state[1], self.intern(word)];
+                }
+                Token::Word(_) | Token::Boundary => state = [BOS, BOS],
+            }
+        }
+        state
+    }
+
+    fn learn_tokens(&mut self, initial: [WordId; 2], text: &str) {
+        let mut context = initial;
         for token in tokenize(text) {
             let Token::Word(word) = token else {
                 context = [BOS, BOS];
@@ -136,17 +158,19 @@ impl Model {
         }
     }
 
-    fn observe_word(&mut self, word: &str, sentence_start: bool) -> WordId {
+    fn intern(&mut self, word: &str) -> WordId {
         let key = word.to_lowercase();
-        let id = match self.index.get(&key) {
-            Some(&id) => id,
-            None => {
-                let id = WordId::try_from(self.words.len()).unwrap_or(WordId::MAX);
-                self.words.push(Word::new(key.clone()));
-                self.index.insert(key, id);
-                id
-            }
-        };
+        if let Some(&id) = self.index.get(&key) {
+            return id;
+        }
+        let id = WordId::try_from(self.words.len()).unwrap_or(WordId::MAX);
+        self.words.push(Word::new(key.clone()));
+        self.index.insert(key, id);
+        id
+    }
+
+    fn observe_word(&mut self, word: &str, sentence_start: bool) -> WordId {
+        let id = self.intern(word);
         let entry = &mut self.words[id as usize];
         entry.count = entry.count.saturating_add(1);
         if !sentence_start || entry.forms.is_empty() || !is_title_case(word) {
@@ -305,6 +329,27 @@ mod tests {
         let two = restored.id("two").unwrap();
         assert_eq!(restored.bigram(one).unwrap().count(two), 2);
         assert_eq!(restored.vocabulary_size(), 4);
+    }
+
+    #[test]
+    fn learn_after_uses_context_without_counting_it() {
+        let mut model = Model::new();
+        model.learn_after("I like green", " tea a lot");
+        let green = model.id("green").unwrap();
+        let tea = model.id("tea").unwrap();
+        let like = model.id("like").unwrap();
+        assert_eq!(model.count(green), 0);
+        assert_eq!(model.count(tea), 1);
+        assert_eq!(model.bigram(green).unwrap().count(tea), 1);
+        assert_eq!(model.trigram(like, green).unwrap().count(tea), 1);
+    }
+
+    #[test]
+    fn learn_after_sentence_end_starts_fresh() {
+        let mut model = Model::new();
+        model.learn_after("Done.", " Next one");
+        let next = model.id("next").unwrap();
+        assert_eq!(model.trigram(BOS, BOS).unwrap().count(next), 1);
     }
 
     #[test]

@@ -1,11 +1,15 @@
 use std::cell::Cell;
 use std::sync::atomic::Ordering;
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use engine::Input;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VIRTUAL_KEY, VK_BACK,
     VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_INSERT, VK_LCONTROL,
@@ -20,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
 };
 
+use super::diagnostics;
 use super::inject::SELF_INJECTED_MARKER;
 use super::shared::shared;
 
@@ -52,6 +57,11 @@ impl HookThread {
 }
 
 fn run(ready: std::sync::mpsc::Sender<anyhow::Result<u32>>) {
+    if let Err(error) =
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) }
+    {
+        log::warn!("could not raise input hook thread priority: {error}");
+    }
     let installed = unsafe {
         GetModuleHandleW(None).and_then(|module| {
             let keyboard =
@@ -82,8 +92,12 @@ fn run(ready: std::sync::mpsc::Sender<anyhow::Result<u32>>) {
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
+        let started = Instant::now();
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        if handle_key(wparam.0 as u32, info) {
+        let swallow = handle_key(wparam.0 as u32, info);
+        let delivery_ms = u64::from(unsafe { GetTickCount() }.wrapping_sub(info.time));
+        diagnostics::record_hook(started.elapsed(), delivery_ms);
+        if swallow {
             return LRESULT(1);
         }
     }

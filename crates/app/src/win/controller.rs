@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::caret;
+use super::diagnostics;
 use super::focus::{self, Automation};
 use super::inject;
 use super::overlay::Overlay;
@@ -27,6 +28,8 @@ const CLASS_NAME: PCWSTR = w!("TypingSuggestionsController");
 const WM_APP_FOCUS: u32 = WM_APP + 3;
 const TIMER_REFRESH: usize = 1;
 const TIMER_SAVE: usize = 2;
+const TIMER_STATS: usize = 3;
+const STATS_INTERVAL_MS: u32 = 30 * 1000;
 const REFRESH_DELAY_MS: u32 = 35;
 const SAVE_INTERVAL_MS: u32 = 5 * 60 * 1000;
 
@@ -116,6 +119,7 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
     shared().set_controller(hwnd);
     unsafe {
         SetTimer(Some(hwnd), TIMER_SAVE, SAVE_INTERVAL_MS, None);
+        SetTimer(Some(hwnd), TIMER_STATS, STATS_INTERVAL_MS, None);
         let _ = PostMessageW(Some(hwnd), WM_APP_FOCUS, WPARAM(0), LPARAM(0));
     }
     Ok(hwnd)
@@ -167,8 +171,8 @@ unsafe extern "system" fn controller_proc(
     match message {
         WM_APP_INPUT | WM_APP_FOCUS => {
             let handled = with_app(|app| match message {
-                WM_APP_INPUT => app.drain_input(),
-                _ => app.on_focus_changed(),
+                WM_APP_INPUT => diagnostics::timed("input handling", || app.drain_input()),
+                _ => diagnostics::timed("focus check", || app.on_focus_changed()),
             });
             if handled.is_none() {
                 repost(hwnd, message);
@@ -178,11 +182,12 @@ unsafe extern "system" fn controller_proc(
         WM_TIMER => {
             match wparam.0 {
                 TIMER_REFRESH => {
-                    with_app(App::refresh);
+                    with_app(|app| diagnostics::timed("suggestion refresh", || app.refresh()));
                 }
                 TIMER_SAVE => {
-                    with_app(App::persist);
+                    with_app(|app| diagnostics::timed("model save", || app.persist()));
                 }
+                TIMER_STATS => diagnostics::log_hook_report(),
                 _ => {}
             }
             LRESULT(0)

@@ -1,5 +1,6 @@
 mod caret;
 mod controller;
+mod diagnostics;
 mod focus;
 mod inject;
 mod keyboard;
@@ -8,6 +9,7 @@ mod shared;
 mod tray;
 
 use std::fs::{self, OpenOptions};
+use std::mem::size_of;
 use std::path::PathBuf;
 
 use anyhow::Context;
@@ -19,7 +21,11 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninit
 use windows::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
 };
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+    PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
+};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -73,6 +79,26 @@ fn init_logging(paths: &AppPaths) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn disable_power_throttling() {
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+            | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        StateMask: 0,
+    };
+    let result = unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            std::ptr::from_ref(&state).cast(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+    };
+    if let Err(error) = result {
+        log::warn!("could not opt out of power throttling: {error}");
+    }
+}
+
 fn load_predictor(paths: &AppPaths, config: &Config) -> anyhow::Result<Predictor> {
     Predictor::load_or_default(&paths.model, config.predictor_config())
         .with_context(|| format!("failed to load model from {}", paths.model.display()))
@@ -86,6 +112,7 @@ fn run(paths: AppPaths) -> anyhow::Result<()> {
         log::info!("another instance is already running");
         return Ok(());
     }
+    disable_power_throttling();
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
