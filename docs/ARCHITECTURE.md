@@ -33,7 +33,7 @@ Each queued input increments a sequence number. When the controller shows a sugg
 
 ## Text context
 
-The MVP rebuilds the text before the caret from the user's own keystrokes (`Session` buffer). Any caret jump (mouse click, arrows, Home/End, shortcuts, focus change, Tab without a suggestion) commits the buffer to the model and clears it. Injected input (including our own `SendInput`) is ignored by the hook, and accepted text is appended directly.
+The MVP rebuilds the text before the caret from the user's own keystrokes (`Session` buffer). Any caret jump (mouse click, arrows, Home/End, shortcuts, focus change, Tab without a suggestion) commits the buffer to the model and clears it. Our own `SendInput` events carry a marker in `dwExtraInfo` and are ignored by the hook (accepted text is appended to the buffer directly). Other injected input, such as on-screen keyboards or automation tools, is treated like typing.
 
 Phase 2 replaces this with UI Automation `TextPattern` reads where the control supports it, so suggestions also work after clicking into existing text.
 

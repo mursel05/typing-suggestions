@@ -20,6 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
 };
 
+use super::inject::SELF_INJECTED_MARKER;
 use super::shared::shared;
 
 const TO_UNICODE_KEEP_KEYBOARD_STATE: u32 = 0x4;
@@ -139,7 +140,8 @@ impl Modifiers {
 }
 
 fn handle_key(message: u32, info: &KBDLLHOOKSTRUCT) -> bool {
-    if info.flags & LLKHF_INJECTED != Default::default() {
+    if info.flags & LLKHF_INJECTED != Default::default() && info.dwExtraInfo == SELF_INJECTED_MARKER
+    {
         return false;
     }
     let state = shared();

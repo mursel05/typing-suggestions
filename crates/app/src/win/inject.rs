@@ -1,5 +1,7 @@
 use std::mem::size_of;
 
+pub const SELF_INJECTED_MARKER: usize = 0x5459_5047;
+
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY,
@@ -14,7 +16,7 @@ fn unicode_event(unit: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
                 wScan: unit,
                 dwFlags: KEYEVENTF_UNICODE | flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: SELF_INJECTED_MARKER,
             },
         },
     }
