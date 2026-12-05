@@ -1,0 +1,143 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Token<'a> {
+    Word(&'a str),
+    Boundary,
+}
+
+pub fn is_joiner(c: char) -> bool {
+    matches!(c, '\'' | '’' | '-' | '_')
+}
+
+pub fn is_sentence_end(c: char) -> bool {
+    matches!(c, '.' | '!' | '?' | '\n' | '\r' | ';' | ':' | '…')
+}
+
+pub fn tokenize(text: &str) -> Vec<Token<'_>> {
+    let mut tokens = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut chars = text.char_indices().peekable();
+
+    while let Some((index, c)) = chars.next() {
+        if c.is_alphanumeric() {
+            start.get_or_insert(index);
+            continue;
+        }
+        let joins_word = is_joiner(c)
+            && start.is_some()
+            && chars
+                .peek()
+                .is_some_and(|&(_, next)| next.is_alphanumeric());
+        if joins_word {
+            continue;
+        }
+        if let Some(word_start) = start.take() {
+            tokens.push(Token::Word(&text[word_start..index]));
+        }
+        if is_sentence_end(c) && matches!(tokens.last(), Some(Token::Word(_))) {
+            tokens.push(Token::Boundary);
+        }
+    }
+    if let Some(word_start) = start {
+        tokens.push(Token::Word(&text[word_start..]));
+    }
+    tokens
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Context<'a> {
+    pub previous: Vec<&'a str>,
+    pub partial: &'a str,
+}
+
+pub fn split_context(before_caret: &str) -> Context<'_> {
+    let partial_start = before_caret
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| c.is_alphanumeric() || is_joiner(c))
+        .last()
+        .map_or(before_caret.len(), |(index, _)| index);
+    let partial = before_caret[partial_start..].trim_start_matches(is_joiner);
+    let head = &before_caret[..partial_start];
+
+    let mut previous = Vec::new();
+    for token in tokenize(head).into_iter().rev() {
+        match token {
+            Token::Word(word) if previous.len() < 2 => previous.push(word),
+            Token::Word(_) => break,
+            Token::Boundary => break,
+        }
+    }
+    let ends_sentence = head
+        .chars()
+        .rev()
+        .find(|c| !c.is_whitespace() || *c == '\n')
+        .is_some_and(is_sentence_end);
+    if ends_sentence {
+        previous.clear();
+    }
+    previous.reverse();
+    Context { previous, partial }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokenizes_words_and_boundaries() {
+        let tokens = tokenize("Hello, world. It's well-known!");
+        assert_eq!(
+            tokens,
+            vec![
+                Token::Word("Hello"),
+                Token::Word("world"),
+                Token::Boundary,
+                Token::Word("It's"),
+                Token::Word("well-known"),
+                Token::Boundary,
+            ]
+        );
+    }
+
+    #[test]
+    fn handles_unicode_letters() {
+        let tokens = tokenize("Salam, necəsən? Çox gözəl");
+        assert_eq!(
+            tokens,
+            vec![
+                Token::Word("Salam"),
+                Token::Word("necəsən"),
+                Token::Boundary,
+                Token::Word("Çox"),
+                Token::Word("gözəl"),
+            ]
+        );
+    }
+
+    #[test]
+    fn splits_context_with_partial_word() {
+        let context = split_context("I want to go ho");
+        assert_eq!(context.previous, vec!["to", "go"]);
+        assert_eq!(context.partial, "ho");
+    }
+
+    #[test]
+    fn splits_context_after_space() {
+        let context = split_context("thank you ");
+        assert_eq!(context.previous, vec!["thank", "you"]);
+        assert_eq!(context.partial, "");
+    }
+
+    #[test]
+    fn sentence_end_clears_context() {
+        let context = split_context("Done. Th");
+        assert!(context.previous.is_empty());
+        assert_eq!(context.partial, "Th");
+        assert!(split_context("Done. ").previous.is_empty());
+    }
+
+    #[test]
+    fn keeps_apostrophe_in_partial() {
+        assert_eq!(split_context("I don'").partial, "don'");
+    }
+}

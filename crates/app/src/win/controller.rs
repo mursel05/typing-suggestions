@@ -1,0 +1,354 @@
+use std::cell::RefCell;
+use std::sync::atomic::Ordering;
+
+use engine::predictor::Predictor;
+use engine::{AppPaths, Config, Input, Session};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND,
+    GetForegroundWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DESTROY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSW, WS_OVERLAPPED,
+};
+use windows::core::{HSTRING, PCWSTR, w};
+
+use super::caret;
+use super::focus::{self, Automation};
+use super::inject;
+use super::overlay::Overlay;
+use super::shared::{WM_APP_INPUT, WM_APP_TRAY, shared};
+use super::tray::{self, MenuCommand, Tray};
+
+const CLASS_NAME: PCWSTR = w!("TypingSuggestionsController");
+const WM_APP_FOCUS: u32 = WM_APP + 3;
+const TIMER_REFRESH: usize = 1;
+const TIMER_SAVE: usize = 2;
+const REFRESH_DELAY_MS: u32 = 35;
+const SAVE_INTERVAL_MS: u32 = 5 * 60 * 1000;
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static TASKBAR_CREATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+struct App {
+    hwnd: HWND,
+    paths: AppPaths,
+    config: Config,
+    session: Session,
+    overlay: Overlay,
+    tray: Tray,
+    automation: Option<Automation>,
+    focus_hooks: Vec<HWINEVENTHOOK>,
+    pending_seq: u64,
+}
+
+pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::Result<HWND> {
+    let instance = unsafe { GetModuleHandleW(None)? };
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(controller_proc),
+        hInstance: instance.into(),
+        lpszClassName: CLASS_NAME,
+        ..Default::default()
+    };
+    unsafe { RegisterClassW(&class) };
+    let hwnd = unsafe {
+        CreateWindowExW(
+            Default::default(),
+            CLASS_NAME,
+            w!("Typing Suggestions"),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )?
+    };
+    TASKBAR_CREATED.with(|id| id.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }));
+
+    let automation = match Automation::new() {
+        Ok(automation) => Some(automation),
+        Err(error) => {
+            log::warn!(
+                "UI Automation unavailable, password detection limited to Win32 edits: {error}"
+            );
+            None
+        }
+    };
+    let focus_hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_FOCUS]
+        .into_iter()
+        .map(|event| unsafe {
+            SetWinEventHook(
+                event,
+                event,
+                None,
+                Some(win_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        })
+        .filter(|hook| !hook.is_invalid())
+        .collect();
+
+    let mut session = Session::new(predictor, config.learn);
+    session.set_predictor_config(config.predictor_config());
+    let app = App {
+        hwnd,
+        overlay: Overlay::create(&config.overlay)?,
+        tray: Tray::new(hwnd)?,
+        paths,
+        config,
+        session,
+        automation,
+        focus_hooks,
+        pending_seq: 0,
+    };
+    APP.with(|cell| *cell.borrow_mut() = Some(app));
+    shared().set_controller(hwnd);
+    unsafe {
+        SetTimer(Some(hwnd), TIMER_SAVE, SAVE_INTERVAL_MS, None);
+        let _ = PostMessageW(Some(hwnd), WM_APP_FOCUS, WPARAM(0), LPARAM(0));
+    }
+    Ok(hwnd)
+}
+
+pub fn shutdown() {
+    APP.with(|cell| {
+        if let Some(mut app) = cell.borrow_mut().take() {
+            app.persist();
+            app.tray.remove();
+            for hook in app.focus_hooks.drain(..) {
+                let _ = unsafe { UnhookWinEvent(hook) };
+            }
+        }
+    });
+}
+
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        guard.as_mut().map(f)
+    })
+}
+
+fn repost(hwnd: HWND, message: u32) {
+    let _ = unsafe { PostMessageW(Some(hwnd), message, WPARAM(0), LPARAM(0)) };
+}
+
+unsafe extern "system" fn win_event_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if let Some(hwnd) = shared().controller() {
+        repost(hwnd, WM_APP_FOCUS);
+    }
+}
+
+unsafe extern "system" fn controller_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_APP_INPUT | WM_APP_FOCUS => {
+            let handled = with_app(|app| match message {
+                WM_APP_INPUT => app.drain_input(),
+                _ => app.on_focus_changed(),
+            });
+            if handled.is_none() {
+                repost(hwnd, message);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            match wparam.0 {
+                TIMER_REFRESH => {
+                    with_app(App::refresh);
+                }
+                TIMER_SAVE => {
+                    with_app(App::persist);
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_APP_TRAY => {
+            let event = lparam.0 as u32;
+            if event == WM_RBUTTONUP || event == WM_LBUTTONDBLCLK {
+                let paused = shared().paused.load(Ordering::Relaxed);
+                if let Some(command) = tray::show_menu(hwnd, paused) {
+                    with_app(|app| app.run_command(command));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        _ if message != 0 && message == TASKBAR_CREATED.with(|id| id.get()) => {
+            with_app(|app| app.tray.add());
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+impl App {
+    fn drain_input(&mut self) {
+        let (events, seq) = shared().take();
+        let state = shared();
+        if state.paused.load(Ordering::Relaxed) || state.suspended.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut injection = None;
+        for event in events {
+            if let Some(text) = self.session.handle(event) {
+                injection = Some(text);
+            }
+        }
+        self.hide();
+        if let Some(text) = injection
+            && !inject::send_text(&text)
+        {
+            log::warn!("SendInput rejected the accepted suggestion");
+        }
+        self.pending_seq = seq;
+        unsafe { SetTimer(Some(self.hwnd), TIMER_REFRESH, REFRESH_DELAY_MS, None) };
+    }
+
+    fn refresh(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_REFRESH) };
+        let state = shared();
+        if state.paused.load(Ordering::Relaxed) || self.session.is_suspended() {
+            return;
+        }
+        let Some(text) = self.session.suggestion().map(str::to_owned) else {
+            return;
+        };
+        let Some(caret) = caret::locate(unsafe { GetForegroundWindow() }) else {
+            log::debug!("no caret position available for the focused control");
+            return;
+        };
+        if state.current_seq() != self.pending_seq {
+            return;
+        }
+        if self.overlay.show(&text, caret) {
+            state.mark_visible(self.pending_seq);
+        }
+    }
+
+    fn hide(&mut self) {
+        shared().mark_hidden();
+        self.overlay.hide();
+    }
+
+    fn on_focus_changed(&mut self) {
+        let foreground = unsafe { GetForegroundWindow() };
+        let process = focus::process_path(foreground);
+        let blocked = !self.config.enabled
+            || process
+                .as_deref()
+                .is_some_and(|path| self.config.is_blocked(path));
+        let sensitive = blocked || self.focus_is_password(foreground);
+        if sensitive {
+            self.session.set_suspended(true);
+        } else {
+            self.session.set_suspended(false);
+            self.session.handle(Input::Reset);
+        }
+        shared().suspended.store(sensitive, Ordering::Relaxed);
+        self.hide();
+        log::debug!(
+            "focus changed: process={} suspended={sensitive}",
+            process.as_deref().unwrap_or("?")
+        );
+    }
+
+    fn focus_is_password(&self, foreground: HWND) -> bool {
+        let win32 = caret::focus_info(foreground)
+            .is_some_and(|info| focus::is_win32_password_edit(info.focus));
+        if win32 {
+            return true;
+        }
+        let Some(automation) = &self.automation else {
+            return false;
+        };
+        match automation.focused_is_password() {
+            Ok(is_password) => is_password,
+            Err(error) => {
+                log::debug!("UI Automation focus query failed: {error}");
+                false
+            }
+        }
+    }
+
+    fn persist(&mut self) {
+        self.session
+            .prune_if_larger_than(self.config.max_model_ngrams);
+        if !self.session.take_dirty() {
+            return;
+        }
+        if let Err(error) = self.session.predictor().save(&self.paths.model) {
+            log::error!(
+                "failed to save model to {}: {error}",
+                self.paths.model.display()
+            );
+        }
+    }
+
+    fn run_command(&mut self, command: MenuCommand) {
+        match command {
+            MenuCommand::TogglePause => {
+                let paused = !shared().paused.load(Ordering::Relaxed);
+                shared().paused.store(paused, Ordering::Relaxed);
+                self.session.handle(Input::Reset);
+                self.hide();
+                self.tray.set_paused(paused);
+            }
+            MenuCommand::OpenConfig => {
+                let path = HSTRING::from(self.paths.config.as_os_str());
+                unsafe {
+                    ShellExecuteW(
+                        None,
+                        w!("open"),
+                        w!("notepad.exe"),
+                        &path,
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    );
+                }
+            }
+            MenuCommand::ReloadConfig => match Config::load_or_create(&self.paths.config) {
+                Ok(config) => {
+                    self.overlay.apply(&config.overlay);
+                    self.session.set_learning(config.learn);
+                    self.session.set_predictor_config(config.predictor_config());
+                    self.config = config;
+                    self.on_focus_changed();
+                    log::info!("settings reloaded");
+                }
+                Err(error) => log::error!("failed to reload settings: {error}"),
+            },
+            MenuCommand::Exit => {
+                self.hide();
+                let _ = unsafe { DestroyWindow(self.hwnd) };
+            }
+        }
+    }
+}

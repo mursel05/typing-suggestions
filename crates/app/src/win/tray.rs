@@ -1,0 +1,134 @@
+use std::mem::size_of;
+
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, IDI_APPLICATION, LoadIconW,
+    MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+};
+use windows::core::{PCWSTR, w};
+
+use super::shared::WM_APP_TRAY;
+
+const ICON_ID: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuCommand {
+    TogglePause,
+    OpenConfig,
+    ReloadConfig,
+    Exit,
+}
+
+impl MenuCommand {
+    const ALL: [Self; 4] = [
+        Self::TogglePause,
+        Self::OpenConfig,
+        Self::ReloadConfig,
+        Self::Exit,
+    ];
+
+    fn id(self) -> usize {
+        self as usize + 1
+    }
+
+    fn from_id(id: i32) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|command| command.id() as i32 == id)
+    }
+}
+
+pub struct Tray {
+    hwnd: HWND,
+    icon: HICON,
+}
+
+impl Tray {
+    pub fn new(hwnd: HWND) -> anyhow::Result<Self> {
+        let icon = unsafe { LoadIconW(None, IDI_APPLICATION)? };
+        let tray = Self { hwnd, icon };
+        tray.add();
+        Ok(tray)
+    }
+
+    fn data(&self, paused: bool) -> NOTIFYICONDATAW {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: ICON_ID,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: WM_APP_TRAY,
+            hIcon: self.icon,
+            ..Default::default()
+        };
+        let tip = if paused {
+            "Typing Suggestions (paused)"
+        } else {
+            "Typing Suggestions"
+        };
+        for (slot, unit) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
+            *slot = unit;
+        }
+        data
+    }
+
+    pub fn add(&self) {
+        let data = self.data(false);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_ADD, &data);
+        }
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        let data = self.data(paused);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+    }
+
+    pub fn remove(&self) {
+        let data = self.data(false);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+        }
+    }
+}
+
+pub fn show_menu(hwnd: HWND, paused: bool) -> Option<MenuCommand> {
+    let pause_label = if paused { w!("Resume") } else { w!("Pause") };
+    let items: [(MenuCommand, PCWSTR); 4] = [
+        (MenuCommand::TogglePause, pause_label),
+        (MenuCommand::OpenConfig, w!("Open settings")),
+        (MenuCommand::ReloadConfig, w!("Reload settings")),
+        (MenuCommand::Exit, w!("Exit")),
+    ];
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        for (index, (command, label)) in items.into_iter().enumerate() {
+            if index == items.len() - 1 {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            }
+            let _ = AppendMenuW(menu, MF_STRING, command.id(), label);
+        }
+        let mut cursor = POINT::default();
+        let _ = GetCursorPos(&mut cursor);
+        let _ = SetForegroundWindow(hwnd);
+        let chosen = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+            cursor.x,
+            cursor.y,
+            None,
+            hwnd,
+            None,
+        );
+        let _ = PostMessageW(Some(hwnd), WM_NULL, Default::default(), Default::default());
+        let _ = DestroyMenu(menu);
+        MenuCommand::from_id(chosen.0)
+    }
+}

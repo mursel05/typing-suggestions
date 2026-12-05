@@ -1,0 +1,143 @@
+mod caret;
+mod controller;
+mod focus;
+mod inject;
+mod keyboard;
+mod overlay;
+mod shared;
+mod tray;
+
+use std::fs::{self, File};
+use std::path::PathBuf;
+
+use anyhow::Context;
+use engine::predictor::Predictor;
+use engine::{AppPaths, Config};
+use simplelog::{LevelFilter, WriteLogger};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, MSG, TranslateMessage,
+};
+use windows::core::w;
+
+pub fn main() -> anyhow::Result<()> {
+    let paths = AppPaths::resolve()?;
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        None => run(paths),
+        Some("train") => {
+            attach_console();
+            train(&paths, args.map(PathBuf::from).collect())
+        }
+        Some("stats") => {
+            attach_console();
+            stats(&paths)
+        }
+        Some(other) => {
+            attach_console();
+            anyhow::bail!("unknown command `{other}`; expected `train <files...>` or `stats`")
+        }
+    }
+}
+
+fn attach_console() {
+    let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+fn init_logging(paths: &AppPaths) -> anyhow::Result<()> {
+    if let Some(parent) = paths.log.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let level = if cfg!(debug_assertions) {
+        LevelFilter::Debug
+    } else {
+        LevelFilter::Info
+    };
+    WriteLogger::init(
+        level,
+        simplelog::Config::default(),
+        File::create(&paths.log)?,
+    )?;
+    Ok(())
+}
+
+fn load_predictor(paths: &AppPaths, config: &Config) -> anyhow::Result<Predictor> {
+    Predictor::load_or_default(&paths.model, config.predictor_config())
+        .with_context(|| format!("failed to load model from {}", paths.model.display()))
+}
+
+fn run(paths: AppPaths) -> anyhow::Result<()> {
+    init_logging(&paths)?;
+    let _instance =
+        unsafe { CreateMutexW(None, true, w!("Local\\TypingSuggestions.SingleInstance"))? };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        log::info!("another instance is already running");
+        return Ok(());
+    }
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+    }
+
+    let config = Config::load_or_create(&paths.config)?;
+    let predictor = load_predictor(&paths, &config)?;
+    log::info!(
+        "starting with {} known words, config at {}",
+        predictor.model().vocabulary_size(),
+        paths.config.display()
+    );
+
+    controller::create(paths, config, predictor)?;
+    let hooks = keyboard::HookThread::spawn()?;
+
+    let mut message = MSG::default();
+    unsafe {
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+
+    hooks.stop();
+    controller::shutdown();
+    unsafe { CoUninitialize() };
+    log::info!("stopped");
+    Ok(())
+}
+
+fn train(paths: &AppPaths, files: Vec<PathBuf>) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !files.is_empty(),
+        "usage: typing-suggestions train <file> [file...]"
+    );
+    let config = Config::load_or_create(&paths.config)?;
+    let mut predictor = load_predictor(paths, &config)?;
+    for file in &files {
+        let bytes = fs::read(file).with_context(|| format!("failed to read {}", file.display()))?;
+        predictor.learn(&String::from_utf8_lossy(&bytes));
+        println!("learned {}", file.display());
+    }
+    predictor.save(&paths.model)?;
+    println!(
+        "model saved to {} ({} words)",
+        paths.model.display(),
+        predictor.model().vocabulary_size()
+    );
+    Ok(())
+}
+
+fn stats(paths: &AppPaths) -> anyhow::Result<()> {
+    let config = Config::load_or_create(&paths.config)?;
+    let predictor = load_predictor(paths, &config)?;
+    println!("model: {}", paths.model.display());
+    println!("config: {}", paths.config.display());
+    println!("words: {}", predictor.model().vocabulary_size());
+    println!("n-gram entries: {}", predictor.model().ngram_entries());
+    Ok(())
+}
