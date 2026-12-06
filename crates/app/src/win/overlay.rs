@@ -7,8 +7,8 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
     BLENDFUNCTION, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW,
     DEFAULT_CHARSET, DIB_RGB_COLORS, DeleteDC, DeleteObject, FW_NORMAL, GdiFlush, GetDC,
-    GetTextExtentPoint32W, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT, TextOutW,
+    GetTextExtentPoint32W, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject,
+    SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -29,6 +29,7 @@ const MAX_FONT_PX: i32 = 96;
 pub struct Overlay {
     hwnd: HWND,
     visible: bool,
+    last_caret: Option<CaretRect>,
     font_family: Vec<u16>,
     color: Rgb,
     opacity: u8,
@@ -80,6 +81,7 @@ impl Overlay {
         let mut overlay = Self {
             hwnd,
             visible: false,
+            last_caret: None,
             font_family: Vec::new(),
             color: config.rgb(),
             opacity: config.opacity,
@@ -103,6 +105,21 @@ impl Overlay {
             }
             self.visible = false;
         }
+        self.last_caret = None;
+    }
+
+    pub fn advance(&mut self, consumed: &str, text: &str) -> bool {
+        let Some(caret) = self.last_caret else {
+            return false;
+        };
+        let units: Vec<u16> = consumed.encode_utf16().collect();
+        let width = unsafe { self.measure(&units, caret.height()) }.cx;
+        let shifted = CaretRect {
+            left: caret.left + width,
+            right: caret.right + width,
+            ..caret
+        };
+        self.show(text, shifted)
     }
 
     pub fn show(&mut self, text: &str, caret: CaretRect) -> bool {
@@ -121,23 +138,20 @@ impl Overlay {
                 );
             }
             self.visible = true;
+            self.last_caret = Some(caret);
         }
         rendered
     }
 
-    unsafe fn render(&self, text: &str, caret: CaretRect) -> bool {
-        let units: Vec<u16> = text.encode_utf16().collect();
-        if units.is_empty() {
-            return false;
-        }
-        let font_px = ((caret.height() as f32) * self.font_scale).round() as i32;
-        let font_px = font_px.clamp(MIN_FONT_PX, MAX_FONT_PX);
+    fn font_px(&self, caret_height: i32) -> i32 {
+        let font_px = ((caret_height as f32) * self.font_scale).round() as i32;
+        font_px.clamp(MIN_FONT_PX, MAX_FONT_PX)
+    }
 
+    unsafe fn create_font(&self, caret_height: i32) -> HFONT {
         unsafe {
-            let screen = GetDC(None);
-            let memory = CreateCompatibleDC(Some(screen));
-            let font = CreateFontW(
-                -font_px,
+            CreateFontW(
+                -self.font_px(caret_height),
                 0,
                 0,
                 0,
@@ -151,7 +165,38 @@ impl Overlay {
                 ANTIALIASED_QUALITY,
                 0,
                 PCWSTR(self.font_family.as_ptr()),
-            );
+            )
+        }
+    }
+
+    unsafe fn measure(&self, units: &[u16], caret_height: i32) -> SIZE {
+        let mut extent = SIZE::default();
+        if units.is_empty() {
+            return extent;
+        }
+        unsafe {
+            let screen = GetDC(None);
+            let memory = CreateCompatibleDC(Some(screen));
+            let font = self.create_font(caret_height);
+            let previous_font = SelectObject(memory, HGDIOBJ(font.0));
+            let _ = GetTextExtentPoint32W(memory, units, &mut extent);
+            SelectObject(memory, previous_font);
+            let _ = DeleteObject(HGDIOBJ(font.0));
+            let _ = DeleteDC(memory);
+            ReleaseDC(None, screen);
+        }
+        extent
+    }
+
+    unsafe fn render(&self, text: &str, caret: CaretRect) -> bool {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        if units.is_empty() {
+            return false;
+        }
+        unsafe {
+            let screen = GetDC(None);
+            let memory = CreateCompatibleDC(Some(screen));
+            let font = self.create_font(caret.height());
             let previous_font = SelectObject(memory, HGDIOBJ(font.0));
             let mut extent = SIZE::default();
             let _ = GetTextExtentPoint32W(memory, &units, &mut extent);

@@ -49,7 +49,9 @@ If no caret is found the suggestion is not shown.
 
 ## Overlay
 
-While you type along the ghost text (the new suggestion is the tail of the one on screen), the overlay stays up and is redrawn at the new caret instead of hiding and reappearing, so it doesn't flicker. It is never accepted until it has been redrawn for the latest keystroke.
+While you type along the ghost text (the new suggestion is the tail of the one on screen), the overlay stays up and is redrawn at the new caret instead of hiding and reappearing, so it doesn't flicker. It is shifted right immediately by the measured width of the typed characters, then snapped to the real caret once the lookup returns. It is never accepted until it has been redrawn for the latest keystroke.
+
+Caret lookups run on their own thread because Chromium answers MSAA/UIA calls slowly (100+ ms) while it is handling input. Requests are coalesced, so a slow app delays the ghost text by one lookup at most and never builds a backlog or blocks keystroke handling.
 
 A layered, click-through, no-activate, topmost popup. Text is drawn white-on-black into a 32-bit DIB with grayscale antialiasing, and the luminance becomes per-pixel alpha tinted with the configured color, so the ghost text has no background box. Font size follows caret height.
 

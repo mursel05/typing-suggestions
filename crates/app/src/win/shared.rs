@@ -7,6 +7,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 pub const WM_APP_INPUT: u32 = WM_APP + 1;
 pub const WM_APP_TRAY: u32 = WM_APP + 2;
+pub const WM_APP_CARET: u32 = WM_APP + 4;
 
 #[derive(Default)]
 struct Queue {

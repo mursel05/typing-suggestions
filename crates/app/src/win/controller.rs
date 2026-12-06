@@ -17,11 +17,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, w};
 
 use super::caret;
+use super::caret_worker::CaretWorker;
 use super::diagnostics;
 use super::focus::{self, Automation};
 use super::inject;
 use super::overlay::Overlay;
-use super::shared::{WM_APP_INPUT, WM_APP_TRAY, shared};
+use super::shared::{WM_APP_CARET, WM_APP_INPUT, WM_APP_TRAY, shared};
 use super::tray::{self, MenuCommand, Tray};
 
 const CLASS_NAME: PCWSTR = w!("TypingSuggestionsController");
@@ -50,6 +51,7 @@ struct App {
     focus_hooks: Vec<HWINEVENTHOOK>,
     pending_seq: u64,
     displayed: Option<String>,
+    caret_worker: CaretWorker,
 }
 
 pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::Result<HWND> {
@@ -117,6 +119,7 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
         focus_hooks,
         pending_seq: 0,
         displayed: None,
+        caret_worker: CaretWorker::spawn(hwnd)?,
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     shared().set_controller(hwnd);
@@ -182,6 +185,10 @@ unsafe extern "system" fn controller_proc(
             }
             LRESULT(0)
         }
+        WM_APP_CARET => {
+            with_app(App::on_caret);
+            LRESULT(0)
+        }
         WM_TIMER => {
             match wparam.0 {
                 TIMER_REFRESH => {
@@ -231,8 +238,15 @@ impl App {
                 injection = Some(text);
             }
         }
-        if injection.is_some() || !self.continues_displayed() {
-            self.hide();
+        match self.continued_display() {
+            Some((consumed, next)) if injection.is_none() => {
+                if self.overlay.advance(&consumed, &next) {
+                    self.displayed = Some(next);
+                } else {
+                    self.hide();
+                }
+            }
+            _ => self.hide(),
         }
         if let Some(text) = injection
             && !inject::send_text(&text)
@@ -243,13 +257,11 @@ impl App {
         unsafe { SetTimer(Some(self.hwnd), TIMER_REFRESH, REFRESH_DELAY_MS, None) };
     }
 
-    fn continues_displayed(&self) -> bool {
-        match (self.displayed.as_deref(), self.session.suggestion()) {
-            (Some(displayed), Some(next)) => {
-                displayed.len() > next.len() && displayed.ends_with(next)
-            }
-            _ => false,
-        }
+    fn continued_display(&self) -> Option<(String, String)> {
+        let displayed = self.displayed.as_deref()?;
+        let next = self.session.suggestion()?;
+        let consumed = displayed.strip_suffix(next)?;
+        (!consumed.is_empty()).then(|| (consumed.to_owned(), next.to_owned()))
     }
 
     fn refresh(&mut self) {
@@ -266,20 +278,43 @@ impl App {
             self.hide();
             return;
         };
-        let foreground = unsafe { GetForegroundWindow() };
-        let caret = caret::locate(foreground)
-            .or(context_caret)
-            .or_else(|| self.automation.as_ref().and_then(Automation::caret));
+        match context_caret {
+            Some(caret) => self.show_at(&text, Some(caret)),
+            None => self
+                .caret_worker
+                .request(self.pending_seq, unsafe { GetForegroundWindow() }),
+        }
+    }
+
+    fn on_caret(&mut self) {
+        let Some(result) = CaretWorker::take_result() else {
+            return;
+        };
+        let state = shared();
+        if result.seq != self.pending_seq || state.current_seq() != self.pending_seq {
+            return;
+        }
+        if state.paused.load(Ordering::Relaxed) || self.session.is_suspended() {
+            return;
+        }
+        match self.session.suggestion().map(str::to_owned) {
+            Some(text) => self.show_at(&text, result.caret),
+            None => self.hide(),
+        }
+    }
+
+    fn show_at(&mut self, text: &str, caret: Option<caret::CaretRect>) {
         let Some(caret) = caret else {
             log::debug!("no caret position available for the focused control");
             self.hide();
             return;
         };
+        let state = shared();
         if state.current_seq() != self.pending_seq {
             return;
         }
-        if self.overlay.show(&text, caret) {
-            self.displayed = Some(text);
+        if self.overlay.show(text, caret) {
+            self.displayed = Some(text.to_owned());
             state.mark_visible(self.pending_seq);
         } else {
             self.hide();

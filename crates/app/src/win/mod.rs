@@ -1,4 +1,5 @@
 mod caret;
+mod caret_worker;
 mod controller;
 mod diagnostics;
 mod focus;
