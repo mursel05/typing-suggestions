@@ -220,12 +220,8 @@ unsafe fn bounding_rects(range: &IUIAutomationTextRange) -> Vec<[f64; 4]> {
             let mut data: *mut c_void = std::ptr::null_mut();
             if count >= 4 && SafeArrayAccessData(array, &mut data).is_ok() {
                 let values = std::slice::from_raw_parts(data.cast::<f64>(), count);
-                rects.extend(
-                    values
-                        .chunks_exact(4)
-                        .map(|chunk| [chunk[0], chunk[1], chunk[2], chunk[3]])
-                        .filter(|rect| rect[3] > 0.0),
-                );
+                let (chunks, _) = values.as_chunks::<4>();
+                rects.extend(chunks.iter().copied().filter(|rect| rect[3] > 0.0));
                 let _ = SafeArrayUnaccessData(array);
             }
         }
