@@ -2,6 +2,7 @@ use predictor::{Predictor, PredictorConfig, is_joiner};
 
 const MAX_BUFFER_BYTES: usize = 4096;
 const KEEP_BUFFER_BYTES: usize = 1024;
+const MAX_SEED_BYTES: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {
@@ -23,6 +24,8 @@ pub struct Session {
     suspended: bool,
     learning: bool,
     dirty: bool,
+    seed_len: usize,
+    needs_context: bool,
 }
 
 impl Session {
@@ -35,6 +38,8 @@ impl Session {
             suspended: false,
             learning,
             dirty: false,
+            seed_len: 0,
+            needs_context: true,
         }
     }
 
@@ -60,8 +65,12 @@ impl Session {
             Input::Enter => {
                 self.buffer.push('\n');
                 self.commit(true);
+                self.needs_context = false;
             }
-            Input::Reset => self.commit(false),
+            Input::Reset => {
+                self.commit(false);
+                self.needs_context = true;
+            }
             Input::Dismiss => self.dismissed = true,
             Input::Accept => {
                 if let Some(text) = self.suggestion.take() {
@@ -72,8 +81,40 @@ impl Session {
                 }
             }
         }
+        self.seed_len = self.seed_len.min(self.buffer.len());
         self.refresh();
         injected
+    }
+
+    pub fn needs_context(&self) -> bool {
+        self.needs_context && !self.suspended
+    }
+
+    pub fn skip_context(&mut self) {
+        self.needs_context = false;
+    }
+
+    pub fn seed(&mut self, before_caret: &str) {
+        if self.suspended {
+            return;
+        }
+        let start = before_caret.len().saturating_sub(MAX_SEED_BYTES);
+        let start = (start..=before_caret.len())
+            .find(|&index| before_caret.is_char_boundary(index))
+            .unwrap_or(before_caret.len());
+        let text = &before_caret[start..];
+        let typed = std::mem::take(&mut self.buffer);
+        self.seed_len = match text.strip_suffix(typed.as_str()) {
+            Some(document) => document.len(),
+            None => text.len(),
+        };
+        self.buffer = if self.seed_len == text.len() {
+            format!("{text}{typed}")
+        } else {
+            text.to_owned()
+        };
+        self.needs_context = false;
+        self.refresh();
     }
 
     pub fn suggestion(&self) -> Option<&str> {
@@ -92,6 +133,10 @@ impl Session {
         if suspended && !self.suspended {
             self.buffer.clear();
             self.suggestion = None;
+            self.seed_len = 0;
+        }
+        if !suspended && self.suspended {
+            self.needs_context = true;
         }
         self.suspended = suspended;
     }
@@ -140,15 +185,23 @@ impl Session {
         } else {
             without_trailing_partial(&text)
         };
-        self.learn(learnable);
+        let seed_len = self.seed_len.min(learnable.len());
+        self.learn_segment(learnable, seed_len);
+        self.seed_len = 0;
         self.dismissed = false;
     }
 
-    fn learn(&mut self, text: &str) {
-        if self.learning && text.chars().any(char::is_alphanumeric) {
-            self.predictor.learn(text);
-            self.dirty = true;
+    fn learn_segment(&mut self, text: &str, seed_len: usize) {
+        let (context, typed) = text.split_at(typed_start(text, seed_len));
+        if !self.learning || !typed.chars().any(char::is_alphanumeric) {
+            return;
         }
+        if context.is_empty() {
+            self.predictor.learn(typed);
+        } else {
+            self.predictor.learn_after(context, typed);
+        }
+        self.dirty = true;
     }
 
     fn trim_buffer(&mut self) {
@@ -166,7 +219,19 @@ impl Session {
             .find(|&i| self.buffer.is_char_boundary(i))
             .unwrap_or(0);
         let head: String = self.buffer.drain(..cut).collect();
-        self.learn(&head);
+        let seeded = self.seed_len.min(head.len());
+        self.learn_segment(&head, seeded);
+        self.seed_len -= seeded;
+    }
+}
+
+fn typed_start(text: &str, seed_len: usize) -> usize {
+    let (seed, typed) = text.split_at(seed_len);
+    let continues_word = seed.ends_with(is_word_char) && typed.starts_with(is_word_char);
+    if continues_word {
+        seed.trim_end_matches(is_word_char).len()
+    } else {
+        seed_len
     }
 }
 
@@ -199,6 +264,11 @@ mod tests {
             predictor.learn(text);
         }
         Session::new(predictor, true)
+    }
+
+    fn seen(session: &Session, word: &str) -> u32 {
+        let model = session.predictor().model();
+        model.id(word).map_or(0, |id| model.count(id))
     }
 
     fn type_text(session: &mut Session, text: &str) {
@@ -293,6 +363,84 @@ mod tests {
         type_text(&mut session, "private words");
         session.handle(Input::Enter);
         assert!(session.predictor().model().id("private").is_none());
+    }
+
+    #[test]
+    fn seed_provides_context_without_learning_it() {
+        let mut session = session_with(&["send the report today"; 3]);
+        session.handle(Input::Reset);
+        assert!(session.needs_context());
+        session.seed("Please send the rep");
+        assert!(!session.needs_context());
+        assert_eq!(session.suggestion(), Some("ort today"));
+        assert_eq!(session.buffer(), "Please send the rep");
+        session.handle(Input::Enter);
+        assert_eq!(seen(&session, "please"), 0);
+    }
+
+    #[test]
+    fn seed_keeps_keys_typed_before_it_arrived() {
+        let mut session = session_with(&[]);
+        type_text(&mut session, "ne");
+        session.seed("Some old text ne");
+        type_text(&mut session, "w words");
+        session.handle(Input::Enter);
+        let model = session.predictor().model();
+        assert_eq!(model.id("old").map(|id| model.count(id)), Some(0));
+        assert_eq!(model.id("new").map(|id| model.count(id)), Some(1));
+        assert_eq!(model.id("words").map(|id| model.count(id)), Some(1));
+        let text = model.id("text").unwrap();
+        assert_eq!(
+            model.bigram(text).unwrap().count(model.id("new").unwrap()),
+            1
+        );
+    }
+
+    #[test]
+    fn seed_appends_keys_the_document_has_not_shown_yet() {
+        let mut session = session_with(&[]);
+        type_text(&mut session, "x");
+        session.seed("lagging document ");
+        assert_eq!(session.buffer(), "lagging document x");
+        type_text(&mut session, "ray");
+        session.handle(Input::Enter);
+        assert_eq!(seen(&session, "lagging"), 0);
+        assert_eq!(seen(&session, "xray"), 1);
+    }
+
+    #[test]
+    fn completing_a_seeded_partial_word_learns_the_whole_word() {
+        let mut session = session_with(&[]);
+        session.seed("I like gre");
+        type_text(&mut session, "en tea");
+        session.handle(Input::Enter);
+        let model = session.predictor().model();
+        assert_eq!(model.id("green").map(|id| model.count(id)), Some(1));
+        assert_eq!(model.id("like").map(|id| model.count(id)), Some(0));
+    }
+
+    #[test]
+    fn backspace_into_seed_shrinks_it() {
+        let mut session = session_with(&[]);
+        session.seed("abc ");
+        for _ in 0..3 {
+            session.handle(Input::Backspace);
+        }
+        type_text(&mut session, "xyz");
+        session.handle(Input::Enter);
+        let model = session.predictor().model();
+        assert!(model.id("axyz").is_some());
+    }
+
+    #[test]
+    fn seed_is_ignored_while_suspended() {
+        let mut session = session_with(&[]);
+        session.set_suspended(true);
+        session.seed("secret");
+        assert_eq!(session.buffer(), "");
+        assert!(!session.needs_context());
+        session.set_suspended(false);
+        assert!(session.needs_context());
     }
 
     #[test]

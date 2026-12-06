@@ -30,7 +30,8 @@ const TIMER_REFRESH: usize = 1;
 const TIMER_SAVE: usize = 2;
 const TIMER_STATS: usize = 3;
 const STATS_INTERVAL_MS: u32 = 30 * 1000;
-const REFRESH_DELAY_MS: u32 = 35;
+const REFRESH_DELAY_MS: u32 = 30;
+const CONTEXT_CHARS: i32 = 400;
 const SAVE_INTERVAL_MS: u32 = 5 * 60 * 1000;
 
 thread_local! {
@@ -48,6 +49,7 @@ struct App {
     automation: Option<Automation>,
     focus_hooks: Vec<HWINEVENTHOOK>,
     pending_seq: u64,
+    displayed: Option<String>,
 }
 
 pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::Result<HWND> {
@@ -114,6 +116,7 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
         automation,
         focus_hooks,
         pending_seq: 0,
+        displayed: None,
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     shared().set_controller(hwnd);
@@ -221,13 +224,16 @@ impl App {
         if state.paused.load(Ordering::Relaxed) || state.suspended.load(Ordering::Relaxed) {
             return;
         }
+        state.mark_hidden();
         let mut injection = None;
         for event in events {
             if let Some(text) = self.session.handle(event) {
                 injection = Some(text);
             }
         }
-        self.hide();
+        if injection.is_some() || !self.continues_displayed() {
+            self.hide();
+        }
         if let Some(text) = injection
             && !inject::send_text(&text)
         {
@@ -237,30 +243,75 @@ impl App {
         unsafe { SetTimer(Some(self.hwnd), TIMER_REFRESH, REFRESH_DELAY_MS, None) };
     }
 
+    fn continues_displayed(&self) -> bool {
+        match (self.displayed.as_deref(), self.session.suggestion()) {
+            (Some(displayed), Some(next)) => {
+                displayed.len() > next.len() && displayed.ends_with(next)
+            }
+            _ => false,
+        }
+    }
+
     fn refresh(&mut self) {
         let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_REFRESH) };
         let state = shared();
         if state.paused.load(Ordering::Relaxed) || self.session.is_suspended() {
             return;
         }
+        let mut context_caret = None;
+        if self.session.needs_context() {
+            context_caret = diagnostics::timed("text context read", || self.seed_context());
+        }
         let Some(text) = self.session.suggestion().map(str::to_owned) else {
+            self.hide();
             return;
         };
-        let Some(caret) = caret::locate(unsafe { GetForegroundWindow() }) else {
+        let foreground = unsafe { GetForegroundWindow() };
+        let caret = caret::locate(foreground)
+            .or(context_caret)
+            .or_else(|| self.automation.as_ref().and_then(Automation::caret));
+        let Some(caret) = caret else {
             log::debug!("no caret position available for the focused control");
+            self.hide();
             return;
         };
         if state.current_seq() != self.pending_seq {
             return;
         }
         if self.overlay.show(&text, caret) {
+            self.displayed = Some(text);
             state.mark_visible(self.pending_seq);
+        } else {
+            self.hide();
+        }
+    }
+
+    fn seed_context(&mut self) -> Option<caret::CaretRect> {
+        let context = self.automation.as_ref().and_then(|automation| {
+            match automation.text_context(CONTEXT_CHARS) {
+                Ok(context) => context,
+                Err(error) => {
+                    log::debug!("UI Automation text read failed: {error}");
+                    None
+                }
+            }
+        });
+        match context {
+            Some(context) => {
+                self.session.seed(&context.before_caret);
+                context.caret
+            }
+            None => {
+                self.session.skip_context();
+                None
+            }
         }
     }
 
     fn hide(&mut self) {
         shared().mark_hidden();
         self.overlay.hide();
+        self.displayed = None;
     }
 
     fn on_focus_changed(&mut self) {

@@ -1,13 +1,25 @@
+use std::ffi::c_void;
+
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Ole::{
+    SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
+    SafeArrayUnaccessData,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationTextPattern2, IUIAutomationTextRange, TextPatternRangeEndpoint_End,
+    TextPatternRangeEndpoint_Start, TextUnit_Character, UIA_TextPattern2Id, UIA_TextPatternId,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     ES_PASSWORD, GWL_STYLE, GetClassNameW, GetWindowLongPtrW, GetWindowThreadProcessId,
 };
-use windows::core::PWSTR;
+use windows::core::{BOOL, PWSTR};
+
+use super::caret::CaretRect;
 
 pub fn process_path(window: HWND) -> Option<String> {
     let mut process_id = 0u32;
@@ -61,5 +73,163 @@ impl Automation {
             let element = self.client.GetFocusedElement()?;
             Ok(element.CurrentIsPassword()?.as_bool())
         }
+    }
+}
+
+pub struct TextContext {
+    pub before_caret: String,
+    pub caret: Option<CaretRect>,
+}
+
+impl Automation {
+    pub fn text_context(&self, max_chars: i32) -> windows::core::Result<Option<TextContext>> {
+        unsafe {
+            let element = self.client.GetFocusedElement()?;
+            if element.CurrentIsPassword()?.as_bool() {
+                return Ok(None);
+            }
+            let Some(caret) = caret_range(&element) else {
+                return Ok(None);
+            };
+            let before = caret.Clone()?;
+            before.MoveEndpointByRange(
+                TextPatternRangeEndpoint_End,
+                &caret,
+                TextPatternRangeEndpoint_Start,
+            )?;
+            before.MoveEndpointByUnit(
+                TextPatternRangeEndpoint_Start,
+                TextUnit_Character,
+                -max_chars,
+            )?;
+            let before_caret =
+                String::from_utf16_lossy(&before.GetText(max_chars.saturating_mul(2))?);
+            let caret_rect = range_caret_rect(&caret, &before_caret);
+            Ok(Some(TextContext {
+                before_caret,
+                caret: caret_rect,
+            }))
+        }
+    }
+
+    pub fn caret(&self) -> Option<CaretRect> {
+        unsafe {
+            let element = self.client.GetFocusedElement().ok()?;
+            let caret = caret_range(&element)?;
+            let before = caret.Clone().ok()?;
+            before
+                .MoveEndpointByRange(
+                    TextPatternRangeEndpoint_End,
+                    &caret,
+                    TextPatternRangeEndpoint_Start,
+                )
+                .ok()?;
+            before
+                .MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -1)
+                .ok()?;
+            let previous = before
+                .GetText(4)
+                .map(|text| String::from_utf16_lossy(&text))
+                .unwrap_or_default();
+            range_caret_rect(&caret, &previous)
+        }
+    }
+}
+
+unsafe fn caret_range(element: &IUIAutomationElement) -> Option<IUIAutomationTextRange> {
+    unsafe {
+        if let Ok(pattern) =
+            element.GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id)
+        {
+            let mut active = BOOL(0);
+            if let Ok(range) = pattern.GetCaretRange(&mut active) {
+                return Some(range);
+            }
+        }
+        let pattern = element
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()?;
+        let selection = pattern.GetSelection().ok()?;
+        if selection.Length().ok()? < 1 {
+            return None;
+        }
+        selection.GetElement(0).ok()
+    }
+}
+
+unsafe fn range_caret_rect(
+    caret: &IUIAutomationTextRange,
+    before_caret: &str,
+) -> Option<CaretRect> {
+    unsafe {
+        let collapsed = caret.Clone().ok()?;
+        collapsed
+            .MoveEndpointByRange(
+                TextPatternRangeEndpoint_End,
+                caret,
+                TextPatternRangeEndpoint_Start,
+            )
+            .ok()?;
+        if let Some(&[x, y, _, height]) = bounding_rects(&collapsed).first() {
+            return rect_at(x, y, height);
+        }
+        let starts_line = before_caret.is_empty() || before_caret.ends_with(['\n', '\r']);
+        if !starts_line {
+            let previous = collapsed.Clone().ok()?;
+            previous
+                .MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -1)
+                .ok()?;
+            if let Some(&[x, y, width, height]) = bounding_rects(&previous).last() {
+                return rect_at(x + width, y, height);
+            }
+        }
+        let next = collapsed.Clone().ok()?;
+        next.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, 1)
+            .ok()?;
+        let &[x, y, _, height] = bounding_rects(&next).first()?;
+        rect_at(x, y, height)
+    }
+}
+
+fn rect_at(x: f64, y: f64, height: f64) -> Option<CaretRect> {
+    if height <= 0.0 {
+        return None;
+    }
+    let left = x.round() as i32;
+    let top = y.round() as i32;
+    Some(CaretRect {
+        left,
+        top,
+        right: left + 1,
+        bottom: top + height.round() as i32,
+    })
+}
+
+unsafe fn bounding_rects(range: &IUIAutomationTextRange) -> Vec<[f64; 4]> {
+    unsafe {
+        let Ok(array) = range.GetBoundingRectangles() else {
+            return Vec::new();
+        };
+        if array.is_null() {
+            return Vec::new();
+        }
+        let mut rects = Vec::new();
+        if let (Ok(lower), Ok(upper)) = (SafeArrayGetLBound(array, 1), SafeArrayGetUBound(array, 1))
+        {
+            let count = usize::try_from(upper - lower + 1).unwrap_or(0);
+            let mut data: *mut c_void = std::ptr::null_mut();
+            if count >= 4 && SafeArrayAccessData(array, &mut data).is_ok() {
+                let values = std::slice::from_raw_parts(data.cast::<f64>(), count);
+                rects.extend(
+                    values
+                        .chunks_exact(4)
+                        .map(|chunk| [chunk[0], chunk[1], chunk[2], chunk[3]])
+                        .filter(|rect| rect[3] > 0.0),
+                );
+                let _ = SafeArrayUnaccessData(array);
+            }
+        }
+        let _ = SafeArrayDestroy(array);
+        rects
     }
 }

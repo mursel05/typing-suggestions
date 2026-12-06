@@ -33,21 +33,29 @@ Each queued input increments a sequence number. When the controller shows a sugg
 
 ## Text context
 
-The MVP rebuilds the text before the caret from the user's own keystrokes (`Session` buffer). Any caret jump (mouse click, arrows, Home/End, shortcuts, focus change, Tab without a suggestion) commits the buffer to the model and clears it. Our own `SendInput` events carry a marker in `dwExtraInfo` and are ignored by the hook (accepted text is appended to the buffer directly). Other injected input, such as on-screen keyboards or automation tools, is treated like typing.
+Keystrokes build the `Session` buffer as you type. Any caret jump (mouse click, arrows, Home/End, shortcuts, focus change, Tab without a suggestion) commits the typed text to the model and marks the context unknown.
 
-Phase 2 replaces this with UI Automation `TextPattern` reads where the control supports it, so suggestions also work after clicking into existing text.
+On the next refresh the controller reads up to 400 characters before the caret through UI Automation (`TextPattern2::GetCaretRange`, or the first `TextPattern` selection) and seeds the session with it. Seeded text is context only: it is never learned, so existing documents don't skew the model. Only text you actually type after it is learned, with the seeded words as its n-gram context. If the document hasn't caught up with keys already typed, they are appended to the seed. Controls without a text pattern fall back to keystrokes alone.
+
+Our own `SendInput` events carry a marker in `dwExtraInfo` and are ignored by the hook (accepted text is appended to the buffer directly). Other injected input, such as on-screen keyboards or automation tools, is treated like typing, including `VK_PACKET` Unicode input.
 
 ## Caret position
 
 1. `GetGUIThreadInfo` system caret (Win32 edits, Notepad, many classic apps).
 2. MSAA `OBJID_CARET` via `AccessibleObjectFromWindow` (Chromium/Electron, Office).
-3. Phase 2: UI Automation `TextPattern2::GetCaretRange` for WinUI/UWP.
+3. UI Automation caret range bounding box; when the collapsed range has no box, the right edge of the previous character (or left edge of the next one at a line start).
 
 If no caret is found the suggestion is not shown.
 
 ## Overlay
 
+While you type along the ghost text (the new suggestion is the tail of the one on screen), the overlay stays up and is redrawn at the new caret instead of hiding and reappearing, so it doesn't flicker. It is never accepted until it has been redrawn for the latest keystroke.
+
 A layered, click-through, no-activate, topmost popup. Text is drawn white-on-black into a 32-bit DIB with grayscale antialiasing, and the luminance becomes per-pixel alpha tinted with the configured color, so the ghost text has no background box. Font size follows caret height.
+
+## Latency
+
+The hook thread runs at time-critical priority and the process opts out of Windows power throttling (efficiency mode), which otherwise delays low-level hook callbacks and stalls typing system-wide. Every 30 s the log reports keyboard-hook callback time and input delivery delay; controller steps over 25 ms are logged as `slow ...`.
 
 ## Privacy
 
@@ -66,7 +74,7 @@ A layered, click-through, no-activate, topmost popup. Text is drawn white-on-bla
 
 ## Roadmap
 
-1. MVP (this): n-gram layer, keystroke context, Win32 + MSAA caret, privacy gate, tray.
-2. UI Automation text context and caret; per-app enable/disable from the tray; autostart.
+1. MVP: n-gram layer, keystroke context, Win32 + MSAA caret, privacy gate, tray.
+2. UI Automation text context and caret (done); per-app enable/disable from the tray; autostart.
 3. Local LLM layer (llama.cpp via `llama-cpp-2`, or ONNX Runtime) for longer completions, ranked against the n-gram layer and run off the controller thread with cancellation.
 4. Installer, signed binary, settings UI.
