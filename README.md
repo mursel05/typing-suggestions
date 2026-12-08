@@ -15,7 +15,7 @@ The app runs in the tray. Right-click the tray icon to pause, edit settings, rel
 
 ## Teach it your vocabulary
 
-It starts empty and learns as you type. To bootstrap it from your own writing (notes, exported emails, docs):
+Common English words complete out of the box from a built-in 30k-word dictionary. Your own words and phrases are learned as you type and take priority. To bootstrap it from your own writing (notes, exported emails, docs):
 
 ```powershell
 .\target\release\typing-suggestions.exe train notes.txt emails.txt
@@ -30,9 +30,10 @@ It starts empty and learns as you type. To bootstrap it from your own writing (n
 | --- | --- | --- |
 | `enabled` | `true` | Master switch |
 | `learn` | `true` | Update the model from typing |
+| `base_dictionary` | `true` | Complete common English words before the model has learned them |
 | `blocked_apps` | password managers, terminals, IDEs, RDP | Executables where it stays off |
 | `max_phrase_words` | `3` | Extra words appended after a completion |
-| `min_confidence` | `0.3` | How sure the model must be before showing a completion |
+| `min_confidence` | `0.25` | How sure the model must be before showing a completion |
 | `min_word_count` | `2` | Times a word must be seen before it is suggested |
 | `max_model_ngrams` | `2000000` | Rare n-grams are pruned above this size |
 | `overlay.font_family` / `color` / `opacity` / `font_scale` | `Segoe UI`, `#8c8c8c`, `230`, `0.8` | Ghost text look |
@@ -46,4 +47,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-`predictor` and `engine` are platform independent and tested on any OS. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+`predictor` and `engine` are platform independent and tested on any OS. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Data
+
+The English base dictionary is derived from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) (CC BY-SA 4.0); see [crates/predictor/data/README.md](crates/predictor/data/README.md).

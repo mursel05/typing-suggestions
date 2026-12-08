@@ -192,6 +192,16 @@ impl Model {
         self.words[id as usize].display()
     }
 
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    pub fn has_forms(&self, id: WordId) -> bool {
+        self.words
+            .get(id as usize)
+            .is_some_and(|word| !word.forms.is_empty())
+    }
+
     pub fn count(&self, id: WordId) -> u32 {
         self.words.get(id as usize).map_or(0, |word| word.count)
     }

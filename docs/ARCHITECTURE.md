@@ -69,6 +69,8 @@ The hook thread runs at time-critical priority and the process opts out of Windo
 
 ## Prediction
 
+- Base dictionary: a built-in English frequency list (30k words). Its unigram probability is blended with the personal one, weighted by how much you have typed (personal weight = n / (n + 5000) words), so the personal model takes over gradually. Dictionary words need no minimum count; personal-only words still need `min_word_count`.
+
 - Completion: candidates come from trigram/bigram successors plus a prefix range scan of the vocabulary; scored by interpolated probability (0.6 trigram, 0.3 bigram, 0.1 unigram). A suggestion is shown only when the best word was seen at least `min_word_count` times and holds at least `min_confidence` of the candidate mass.
 - Next word: after a space, only from bigram/trigram successors seen at least 3 times with probability at least 0.4.
 - Phrase: after the completed word, greedily append up to `max_phrase_words` while each next word has probability at least 0.55.

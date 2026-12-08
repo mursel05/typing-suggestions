@@ -97,6 +97,7 @@ impl OverlayConfig {
 pub struct Config {
     pub enabled: bool,
     pub learn: bool,
+    pub base_dictionary: bool,
     pub blocked_apps: Vec<String>,
     pub max_phrase_words: usize,
     pub min_confidence: f64,
@@ -111,6 +112,7 @@ impl Default for Config {
         Self {
             enabled: true,
             learn: true,
+            base_dictionary: true,
             blocked_apps: DEFAULT_BLOCKED_APPS
                 .iter()
                 .map(|&app| app.to_owned())
@@ -157,6 +159,7 @@ impl Config {
             max_phrase_words: self.max_phrase_words,
             min_confidence: self.min_confidence,
             min_word_count: self.min_word_count,
+            base_dictionary: self.base_dictionary,
             ..PredictorConfig::default()
         }
     }

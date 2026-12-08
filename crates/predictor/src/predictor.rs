@@ -3,10 +3,12 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use crate::lexicon::{Lexicon, display_form};
 use crate::model::{BOS, Model, Successors, WordId};
 use crate::tokenize::split_context;
 
 const MAX_COMPLETION_SCAN: usize = 4096;
+const PERSONAL_WEIGHT_HALF_POINT: f64 = 5000.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PredictorConfig {
@@ -17,6 +19,7 @@ pub struct PredictorConfig {
     pub phrase_min_probability: f64,
     pub next_word_min_count: u32,
     pub max_phrase_words: usize,
+    pub base_dictionary: bool,
 }
 
 impl Default for PredictorConfig {
@@ -24,11 +27,12 @@ impl Default for PredictorConfig {
         Self {
             min_suffix_chars: 2,
             min_word_count: 2,
-            min_confidence: 0.3,
+            min_confidence: 0.25,
             next_word_min_probability: 0.4,
             phrase_min_probability: 0.55,
             next_word_min_count: 3,
             max_phrase_words: 3,
+            base_dictionary: false,
         }
     }
 }
@@ -56,18 +60,28 @@ struct ContextIds {
 pub struct Predictor {
     model: Model,
     config: PredictorConfig,
+    lexicon: Option<&'static Lexicon>,
+}
+
+fn lexicon_for(config: &PredictorConfig) -> Option<&'static Lexicon> {
+    config.base_dictionary.then(Lexicon::english)
 }
 
 impl Predictor {
     pub fn new(config: PredictorConfig) -> Self {
         Self {
             model: Model::new(),
+            lexicon: lexicon_for(&config),
             config,
         }
     }
 
     pub fn with_model(model: Model, config: PredictorConfig) -> Self {
-        Self { model, config }
+        Self {
+            model,
+            lexicon: lexicon_for(&config),
+            config,
+        }
     }
 
     pub fn model(&self) -> &Model {
@@ -75,6 +89,7 @@ impl Predictor {
     }
 
     pub fn set_config(&mut self, config: PredictorConfig) {
+        self.lexicon = lexicon_for(&config);
         self.config = config;
     }
 
@@ -135,7 +150,9 @@ impl Predictor {
 
         let (word, suffix) = self.complete_word(context.partial, ids)?;
         let mut text = suffix;
-        self.extend_phrase(&mut text, ids.second, word, is_shouting(context.partial));
+        if let Some(word) = word {
+            self.extend_phrase(&mut text, ids.second, word, is_shouting(context.partial));
+        }
         Some(Suggestion { text })
     }
 
@@ -167,11 +184,26 @@ impl Predictor {
         self.model.bigram(ids.second?)
     }
 
-    fn interpolated(&self, ids: ContextIds, id: WordId) -> f64 {
-        let trigram = self.trigram(ids);
-        let bigram = self.bigram(ids);
-        let unigram = self.model.unigram_probability(id);
-        match (trigram, bigram) {
+    fn unigram(&self, key: &str, id: Option<WordId>) -> f64 {
+        let personal = id.map_or(0.0, |id| self.model.unigram_probability(id));
+        let Some(lexicon) = self.lexicon else {
+            return personal;
+        };
+        let observed = self.model.total() as f64;
+        let personal_weight = observed / (observed + PERSONAL_WEIGHT_HALF_POINT);
+        personal_weight * personal + (1.0 - personal_weight) * lexicon.probability(key)
+    }
+
+    fn score(&self, ids: ContextIds, key: &str, id: Option<WordId>) -> f64 {
+        let unigram = self.unigram(key, id);
+        let Some(id) = id else {
+            return match (self.trigram(ids), self.bigram(ids)) {
+                (Some(_), Some(_)) => 0.1 * unigram,
+                (None, Some(_)) => 0.25 * unigram,
+                _ => unigram,
+            };
+        };
+        match (self.trigram(ids), self.bigram(ids)) {
             (Some(trigram), Some(bigram)) => {
                 0.6 * trigram.probability(id) + 0.3 * bigram.probability(id) + 0.1 * unigram
             }
@@ -180,44 +212,63 @@ impl Predictor {
         }
     }
 
-    fn complete_word(&self, partial: &str, ids: ContextIds) -> Option<(WordId, String)> {
+    fn complete_word(&self, partial: &str, ids: ContextIds) -> Option<(Option<WordId>, String)> {
         let prefix = partial.to_lowercase();
-        let mut candidates: HashSet<WordId> = HashSet::new();
+        let prefix_chars = prefix.chars().count();
+        let mut candidates: HashSet<String> = HashSet::new();
         let successors = [self.trigram(ids), self.bigram(ids)];
         for successor in successors.into_iter().flatten() {
             candidates.extend(
                 successor
                     .ids()
-                    .filter(|&id| self.model.key(id).starts_with(&prefix)),
+                    .map(|id| self.model.key(id))
+                    .filter(|key| key.starts_with(&prefix))
+                    .map(str::to_owned),
             );
         }
-        candidates.extend(self.model.completions(&prefix).take(MAX_COMPLETION_SCAN));
+        candidates.extend(
+            self.model
+                .completions(&prefix)
+                .take(MAX_COMPLETION_SCAN)
+                .map(|id| self.model.key(id).to_owned()),
+        );
+        if let Some(lexicon) = self.lexicon {
+            candidates.extend(
+                lexicon
+                    .completions(&prefix)
+                    .take(MAX_COMPLETION_SCAN)
+                    .map(str::to_owned),
+            );
+        }
 
         let mut total = 0.0;
-        let mut best: Option<(WordId, f64)> = None;
-        for id in candidates {
-            let score = self.interpolated(ids, id);
+        let mut best: Option<(&str, Option<WordId>, f64)> = None;
+        for key in &candidates {
+            let id = self.model.id(key);
+            let score = self.score(ids, key, id);
             total += score;
-            let longer = self.model.key(id).len() > prefix.len();
-            let frequent = self.model.count(id) >= self.config.min_word_count;
-            if longer && frequent && best.is_none_or(|(_, top)| score > top) {
-                best = Some((id, score));
+            let long_enough = key.chars().count() >= prefix_chars + self.config.min_suffix_chars;
+            let known = id.is_some_and(|id| self.model.count(id) >= self.config.min_word_count)
+                || self.lexicon.is_some_and(|lexicon| lexicon.contains(key));
+            if long_enough && known && best.is_none_or(|(_, _, top)| score > top) {
+                best = Some((key, id, score));
             }
         }
 
-        let (id, score) = best?;
+        let (key, id, score) = best?;
         if total <= 0.0 || score / total < self.config.min_confidence {
             return None;
         }
-        let suffix = self.suffix(partial, &prefix, id);
-        (suffix.chars().count() >= self.config.min_suffix_chars).then_some((id, suffix))
+        Some((id, self.suffix(partial, &prefix, key, id)))
     }
 
-    fn suffix(&self, partial: &str, prefix: &str, id: WordId) -> String {
-        let key = self.model.key(id);
-        let display = self.model.display(id);
+    fn suffix(&self, partial: &str, prefix: &str, key: &str, id: Option<WordId>) -> String {
+        let display = match id {
+            Some(id) if self.model.has_forms(id) => self.model.display(id).to_owned(),
+            _ => display_form(key),
+        };
         let source = if display.chars().count() == key.chars().count() {
-            display
+            display.as_str()
         } else {
             key
         };
@@ -383,6 +434,46 @@ mod tests {
         let restored = Predictor::load(&path, PredictorConfig::default()).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(suggest(&restored, "persi"), Some("stence works".into()));
+    }
+
+    fn with_dictionary() -> Predictor {
+        Predictor::new(PredictorConfig {
+            base_dictionary: true,
+            ..PredictorConfig::default()
+        })
+    }
+
+    #[test]
+    fn base_dictionary_completes_common_words_without_training() {
+        let predictor = with_dictionary();
+        assert_eq!(suggest(&predictor, "see you tomor"), Some("row".into()));
+        assert_eq!(suggest(&predictor, "Plea"), Some("se".into()));
+        assert_eq!(suggest(&predictor, "because we discu"), Some("ss".into()));
+    }
+
+    #[test]
+    fn personal_words_win_over_dictionary() {
+        let mut predictor = with_dictionary();
+        for _ in 0..3 {
+            predictor.learn("Haxverdiyev ships typing suggestions");
+        }
+        assert_eq!(
+            suggest(&predictor, "Haxv"),
+            Some("erdiyev ships typing suggestions".into())
+        );
+        for _ in 0..4 {
+            predictor.learn("the schedule moved. the schedule moved");
+        }
+        assert_eq!(
+            suggest(&predictor, "the sch").as_deref().map(first_word),
+            Some("edule")
+        );
+    }
+
+    #[test]
+    fn dictionary_can_be_disabled() {
+        let predictor = Predictor::default();
+        assert_eq!(suggest(&predictor, "see you tomor"), None);
     }
 
     fn first_word(text: &str) -> &str {

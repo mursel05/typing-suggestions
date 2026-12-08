@@ -1,0 +1,32 @@
+# Roadmap
+
+Ordered by priority. Each item ships on its own and is tested on Windows before the next starts.
+
+## Done
+
+- **MVP**: n-gram model that learns from your typing, ghost text after the caret, Tab to accept, Esc to dismiss, tray menu, privacy gate (password fields, blocked apps, numbers never learned).
+- **Phase 2**: real text before the caret via UI Automation, so suggestions work after clicking into existing text; UIA caret fallback.
+- **Smoothness**: no key delay (measured ~3 ms median with and without the app), caret lookup on its own thread, ghost text slides with typing, no flicker.
+- **Learn words immediately** instead of only on Enter, click or app switch.
+- **English base dictionary** (30k words): common words complete from day one, blended with the personal model; personal words win as you type more.
+
+## Now
+
+1. **Azerbaijani base dictionary.** No ready-made openly licensed frequency list was found; build one from the Azerbaijani Wikipedia dump (CC BY-SA), same format as English. Pick the dictionary per word from both lists.
+2. **Per-app on/off from the tray.** "Disable in <current app>" writes to `blocked_apps`, no file editing.
+3. **Start with Windows.** Tray toggle that adds or removes a Run-key entry.
+4. **Release builds.** GitHub Releases with the exe from CI on each tag, so installing doesn't need Rust.
+
+## Next
+
+5. **More than one candidate.** Cycle through the top 3 completions with a hotkey (e.g. Ctrl+Space), like the strip on a phone keyboard.
+6. **Typo-tolerant completion.** Allow one edit in the typed prefix ("recieve" -> "receive"), ranked below exact matches.
+7. **Forget and reset.** Shortcut to forget the suggested word, tray actions to reset or export the model.
+8. **Encrypt the model at rest** with Windows DPAPI, since it reflects what you type.
+9. **Sentence-aware casing.** Capitalize suggestions at sentence start.
+
+## Later
+
+10. **Local LLM layer.** A small quantized model through llama.cpp (`llama-cpp-2` crate), run on a worker thread only after a short typing pause, cancelled on the next key, ranked against the n-gram suggestion. Off by default, opt-in download.
+11. **Settings window** instead of editing `config.toml`, with usage stats (suggestions shown, accepted, characters saved).
+12. **Installer and code signing** so SmartScreen doesn't warn.
