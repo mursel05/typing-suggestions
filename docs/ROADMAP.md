@@ -17,14 +17,11 @@ Ordered by priority. Each item ships on its own and is tested on Windows before 
 - **Typo correction**: when the typed prefix (4+ letters) matches no known word, one edit (swap, missing, extra or wrong letter) is tried and a clear winner is shown as `→ word`; Tab erases the typed word and types the fix. Capitalized words mid-sentence are left alone (likely names), and corrected words can be at most 3 letters longer than what was typed. No false corrections on the sample texts.
 - **Forget, reset, export**: Shift+Esc on visible ghost text removes that word and its word pairs from the model and adds it to `never_suggest`; tray "Export learned words" writes a word/count list and opens it in Explorer; "Reset learned words..." asks first and keeps a backup of the model.
 - **Encrypted model**: `model.bin` is sealed with Windows DPAPI (current user) and an existing plain model is encrypted on first start; `encrypt_model = false` turns it off. Exports are plain text on purpose.
+- **Sentence-aware casing**: after `.`, `!` or `?` the model offers a likely sentence opener (when at least 50% sure) with a capital letter, and typo fixes there are capitalized; Azerbaijani words get `İ`, not `I`. The language mix now looks at the last 12 words across sentences.
 - **Release builds**: pushing a `v*` tag that matches the workspace version builds, tests and attaches a zip (exe, README, data credits, SHA-256) to a draft GitHub Release.
 
 ## Next
 
-9. **Sentence-aware casing.** Capitalize suggestions at sentence start.
-
-## Later
-
-10. **Local LLM layer.** A small quantized model through llama.cpp (`llama-cpp-2` crate), run on a worker thread only after a short typing pause, cancelled on the next key, ranked against the n-gram suggestion. Off by default, opt-in download.
-11. **Settings window** instead of editing `config.toml`, with usage stats (suggestions shown, accepted, characters saved).
-12. **Installer and code signing** so SmartScreen doesn't warn.
+1. **Local LLM layer.** A small quantized model through llama.cpp (`llama-cpp-2` crate), run on a worker thread only after a short typing pause, cancelled on the next key, ranked against the n-gram suggestion. Off by default, opt-in download.
+2. **Settings window** instead of editing `config.toml`, with usage stats (suggestions shown, accepted, characters saved).
+3. **Installer and code signing** so SmartScreen doesn't warn.

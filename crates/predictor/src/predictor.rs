@@ -4,10 +4,10 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::dictionary::{BaseDictionary, Language, LanguageMix};
+use crate::dictionary::{BaseDictionary, CONTEXT_WORDS, Language, LanguageMix};
 use crate::lexicon::display_form;
 use crate::model::{BOS, Model, Successors, WordId};
-use crate::tokenize::split_context;
+use crate::tokenize::{recent_words, split_context};
 
 const MAX_COMPLETION_SCAN: usize = 4096;
 const DICTIONARY_PRIOR_WEIGHT: f64 = 20_000.0;
@@ -35,6 +35,7 @@ pub struct PredictorConfig {
     pub languages: Vec<Language>,
     pub typo_correction: bool,
     pub never_suggest: Vec<String>,
+    pub sentence_opener_min_probability: f64,
 }
 
 impl Default for PredictorConfig {
@@ -52,6 +53,7 @@ impl Default for PredictorConfig {
             languages: vec![Language::English],
             typo_correction: true,
             never_suggest: Vec::new(),
+            sentence_opener_min_probability: 0.5,
         }
     }
 }
@@ -236,17 +238,29 @@ impl Predictor {
 
         if context.partial.is_empty() {
             let after_space = before_caret.ends_with([' ', '\t']);
-            if !after_space || context.previous.is_empty() {
+            if !after_space {
                 return None;
             }
-            let first = self.next_word(ids, self.config.next_word_min_probability)?;
+            let min_probability = if !context.previous.is_empty() {
+                self.config.next_word_min_probability
+            } else if context.after_sentence_end {
+                self.config.sentence_opener_min_probability
+            } else {
+                return None;
+            };
+            let first = self.next_word(ids, min_probability)?;
             let mut text = self.model.display(first).to_owned();
+            if context.after_sentence_end {
+                text = self.capitalize(&text);
+            }
             self.extend_phrase(&mut text, ids.second, first, false);
             return Some(Suggestion::append(text));
         }
 
         let previous = context.previous.last().map(|word| fold_case(word));
-        let mix = self.dictionary.mix(&context.previous);
+        let mix = self
+            .dictionary
+            .mix(&recent_words(before_caret, CONTEXT_WORDS + 1));
         let Some((word, suffix)) =
             self.complete_word(context.partial, ids, previous.as_deref(), &mix)
         else {
@@ -260,7 +274,11 @@ impl Predictor {
             if likely_name {
                 return None;
             }
-            let corrected = self.correct_word(context.partial, ids, previous.as_deref(), &mix)?;
+            let mut corrected =
+                self.correct_word(context.partial, ids, previous.as_deref(), &mix)?;
+            if context.after_sentence_end && !is_shouting(&corrected) {
+                corrected = self.capitalize(&corrected);
+            }
             return Some(Suggestion {
                 text: corrected,
                 erase: context.partial.chars().count(),
@@ -329,7 +347,22 @@ impl Predictor {
             Some(id) if self.model.has_forms(id) => self.model.display(id).to_owned(),
             _ => display_form(&key),
         };
-        Some(match_case(partial, &display))
+        Some(if is_shouting(partial) {
+            display.to_uppercase()
+        } else if partial.chars().next().is_some_and(char::is_uppercase) {
+            self.capitalize(&display)
+        } else {
+            display
+        })
+    }
+
+    fn capitalize(&self, word: &str) -> String {
+        let key = fold_case(word);
+        let dotted_i = self.config.base_dictionary
+            && self.config.languages.contains(&Language::Azerbaijani)
+            && Language::Azerbaijani.lexicon().contains(&key)
+            && !Language::English.lexicon().contains(&key);
+        capitalize_with(word, dotted_i)
     }
 
     fn is_known(&self, key: &str, id: Option<WordId>) -> bool {
@@ -506,7 +539,9 @@ impl Predictor {
         }
         let ids = self.context_ids(&context.previous);
         let previous = context.previous.last().map(|word| fold_case(word));
-        let mix = self.dictionary.mix(&context.previous);
+        let mix = self
+            .dictionary
+            .mix(&recent_words(before_caret, CONTEXT_WORDS + 1));
         let prefix = fold_case(context.partial);
         let Ranking { ranked, total } =
             self.rank_completions(&prefix, ids, previous.as_deref(), &mix);
@@ -628,15 +663,12 @@ fn single_edits(chars: &[char]) -> Vec<(String, f64)> {
     edits
 }
 
-fn match_case(typed: &str, word: &str) -> String {
-    if is_shouting(typed) {
-        return word.to_uppercase();
-    }
-    let starts_upper = typed.chars().next().is_some_and(char::is_uppercase);
+fn capitalize_with(word: &str, dotted_i: bool) -> String {
     let mut chars = word.chars();
     match chars.next() {
-        Some(first) if starts_upper => first.to_uppercase().chain(chars).collect(),
-        _ => word.to_owned(),
+        Some('i') if dotted_i => std::iter::once('İ').chain(chars).collect(),
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
@@ -772,6 +804,40 @@ mod tests {
         assert_ne!(
             predictor.suggest("Thanks for the informat").map(|s| s.text),
             Some("ion".to_owned())
+        );
+    }
+
+    #[test]
+    fn sentence_openers_are_predicted_and_capitalized() {
+        let predictor = trained(&["thanks for that", "thanks again", "thanks a lot", "ok"]);
+        assert_eq!(
+            suggest(&predictor, "Got it. ").as_deref().map(first_word),
+            Some("Thanks")
+        );
+        assert_eq!(suggest(&predictor, "Got it "), None);
+        assert_eq!(suggest(&predictor, ""), None);
+    }
+
+    #[test]
+    fn corrections_after_a_sentence_end_are_capitalized() {
+        let predictor = bilingual();
+        assert_eq!(
+            predictor
+                .suggest("Done. becuase")
+                .map(|s| s.text)
+                .as_deref(),
+            Some("Because")
+        );
+        assert_eq!(
+            predictor
+                .suggest("Oldu. İnformasyia")
+                .map(|s| s.text)
+                .as_deref(),
+            Some("İnformasiya")
+        );
+        assert_eq!(
+            predictor.suggest("done becuase").map(|s| s.text).as_deref(),
+            Some("because")
         );
     }
 

@@ -56,6 +56,7 @@ pub fn tokenize(text: &str) -> Vec<Token<'_>> {
 pub struct Context<'a> {
     pub previous: Vec<&'a str>,
     pub partial: &'a str,
+    pub after_sentence_end: bool,
 }
 
 pub fn split_context(before_caret: &str) -> Context<'_> {
@@ -85,12 +86,42 @@ pub fn split_context(before_caret: &str) -> Context<'_> {
         previous.clear();
     }
     previous.reverse();
-    Context { previous, partial }
+    Context {
+        previous,
+        partial,
+        after_sentence_end: ends_sentence,
+    }
+}
+
+pub fn recent_words(text: &str, limit: usize) -> Vec<&str> {
+    let mut words: Vec<&str> = tokenize(text)
+        .into_iter()
+        .rev()
+        .filter_map(|token| match token {
+            Token::Word(word) => Some(word),
+            Token::Boundary => None,
+        })
+        .take(limit)
+        .collect();
+    words.reverse();
+    words
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_sentence_ends_and_collects_recent_words_across_them() {
+        assert!(split_context("Done. ").after_sentence_end);
+        assert!(split_context("Done. Ne").after_sentence_end);
+        assert!(!split_context("Done now ").after_sentence_end);
+        assert!(!split_context("").after_sentence_end);
+        assert_eq!(
+            recent_words("one two. three four fi", 4),
+            vec!["two", "three", "four", "fi"]
+        );
+    }
 
     #[test]
     fn folds_dotted_capital_i_to_plain_i() {
