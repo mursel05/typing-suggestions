@@ -1,9 +1,11 @@
+use crate::tokenize::fold_case;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::lexicon::{Lexicon, display_form};
+use crate::dictionary::{BaseDictionary, Language, LanguageMix};
+use crate::lexicon::display_form;
 use crate::model::{BOS, Model, Successors, WordId};
 use crate::tokenize::split_context;
 
@@ -23,6 +25,7 @@ pub struct PredictorConfig {
     pub next_word_min_count: u32,
     pub max_phrase_words: usize,
     pub base_dictionary: bool,
+    pub languages: Vec<Language>,
 }
 
 impl Default for PredictorConfig {
@@ -37,6 +40,7 @@ impl Default for PredictorConfig {
             next_word_min_count: 3,
             max_phrase_words: 3,
             base_dictionary: false,
+            languages: vec![Language::English],
         }
     }
 }
@@ -64,18 +68,22 @@ struct ContextIds {
 pub struct Predictor {
     model: Model,
     config: PredictorConfig,
-    lexicon: Option<&'static Lexicon>,
+    dictionary: BaseDictionary,
 }
 
-fn lexicon_for(config: &PredictorConfig) -> Option<&'static Lexicon> {
-    config.base_dictionary.then(Lexicon::english)
+fn dictionary_for(config: &PredictorConfig) -> BaseDictionary {
+    if config.base_dictionary {
+        BaseDictionary::for_languages(&config.languages)
+    } else {
+        BaseDictionary::default()
+    }
 }
 
 impl Predictor {
     pub fn new(config: PredictorConfig) -> Self {
         Self {
             model: Model::new(),
-            lexicon: lexicon_for(&config),
+            dictionary: dictionary_for(&config),
             config,
         }
     }
@@ -83,7 +91,7 @@ impl Predictor {
     pub fn with_model(model: Model, config: PredictorConfig) -> Self {
         Self {
             model,
-            lexicon: lexicon_for(&config),
+            dictionary: dictionary_for(&config),
             config,
         }
     }
@@ -93,7 +101,7 @@ impl Predictor {
     }
 
     pub fn set_config(&mut self, config: PredictorConfig) {
-        self.lexicon = lexicon_for(&config);
+        self.dictionary = dictionary_for(&config);
         self.config = config;
     }
 
@@ -152,8 +160,9 @@ impl Predictor {
             return Some(Suggestion { text });
         }
 
-        let previous = context.previous.last().map(|word| word.to_lowercase());
-        let (word, suffix) = self.complete_word(context.partial, ids, previous.as_deref())?;
+        let previous = context.previous.last().map(|word| fold_case(word));
+        let mix = self.dictionary.mix(&context.previous);
+        let (word, suffix) = self.complete_word(context.partial, ids, previous.as_deref(), &mix)?;
         let mut text = suffix;
         if let Some(word) = word {
             self.extend_phrase(&mut text, ids.second, word, is_shouting(context.partial));
@@ -189,18 +198,31 @@ impl Predictor {
         self.model.bigram(ids.second?)
     }
 
-    fn unigram(&self, key: &str, id: Option<WordId>, previous: Option<&str>) -> f64 {
-        let Some(lexicon) = self.lexicon else {
+    fn unigram(
+        &self,
+        key: &str,
+        id: Option<WordId>,
+        previous: Option<&str>,
+        mix: &LanguageMix,
+    ) -> f64 {
+        if self.dictionary.is_empty() {
             return id.map_or(0.0, |id| self.model.unigram_probability(id));
-        };
+        }
         let count = id.map_or(0.0, |id| f64::from(self.model.count(id)));
         let observed = self.model.total() as f64;
-        (count + DICTIONARY_PRIOR_WEIGHT * lexicon.conditional(previous, key))
+        (count + DICTIONARY_PRIOR_WEIGHT * self.dictionary.conditional(mix, previous, key))
             / (observed + DICTIONARY_PRIOR_WEIGHT)
     }
 
-    fn score(&self, ids: ContextIds, key: &str, id: Option<WordId>, previous: Option<&str>) -> f64 {
-        let unigram = self.unigram(key, id, previous);
+    fn score(
+        &self,
+        ids: ContextIds,
+        key: &str,
+        id: Option<WordId>,
+        previous: Option<&str>,
+        mix: &LanguageMix,
+    ) -> f64 {
+        let unigram = self.unigram(key, id, previous, mix);
         let Some(id) = id else {
             return match (self.trigram(ids), self.bigram(ids)) {
                 (Some(_), Some(_)) => 0.1 * unigram,
@@ -222,8 +244,9 @@ impl Predictor {
         partial: &str,
         ids: ContextIds,
         previous: Option<&str>,
+        mix: &LanguageMix,
     ) -> Option<(Option<WordId>, String)> {
-        let prefix = partial.to_lowercase();
+        let prefix = fold_case(partial);
         let prefix_chars = prefix.chars().count();
         if prefix_chars < MIN_PREFIX_CHARS {
             return None;
@@ -245,32 +268,29 @@ impl Predictor {
                 .take(MAX_COMPLETION_SCAN)
                 .map(|id| self.model.key(id).to_owned()),
         );
-        if let Some(lexicon) = self.lexicon {
+        candidates.extend(
+            self.dictionary
+                .completions(&prefix, MAX_COMPLETION_SCAN)
+                .map(str::to_owned),
+        );
+        if let Some(previous) = previous {
             candidates.extend(
-                lexicon
-                    .completions(&prefix)
-                    .take(MAX_COMPLETION_SCAN)
+                self.dictionary
+                    .followers(previous)
+                    .filter(|key| key.starts_with(&prefix))
                     .map(str::to_owned),
             );
-            if let Some(previous) = previous {
-                candidates.extend(
-                    lexicon
-                        .followers(previous)
-                        .filter(|key| key.starts_with(&prefix))
-                        .map(str::to_owned),
-                );
-            }
         }
 
         let mut total = 0.0;
         let mut best: Option<(&str, Option<WordId>, f64)> = None;
         for key in &candidates {
             let id = self.model.id(key);
-            let score = self.score(ids, key, id, previous);
+            let score = self.score(ids, key, id, previous, mix);
             total += score;
             let long_enough = key.chars().count() >= prefix_chars + self.config.min_suffix_chars;
             let known = id.is_some_and(|id| self.model.count(id) >= self.config.min_word_count)
-                || self.lexicon.is_some_and(|lexicon| lexicon.contains(key));
+                || self.dictionary.contains(key);
             if long_enough && known && best.is_none_or(|(_, _, top)| score > top) {
                 best = Some((key, id, score));
             }
@@ -377,6 +397,54 @@ mod tests {
 
     fn suggest(predictor: &Predictor, text: &str) -> Option<String> {
         predictor.suggest(text).map(|suggestion| suggestion.text)
+    }
+
+    fn bilingual() -> Predictor {
+        Predictor::new(PredictorConfig {
+            base_dictionary: true,
+            languages: vec![Language::English, Language::Azerbaijani],
+            ..PredictorConfig::default()
+        })
+    }
+
+    #[test]
+    fn completes_azerbaijani_words_from_the_base_dictionary() {
+        let predictor = bilingual();
+        assert_eq!(
+            suggest(&predictor, "Bu gün Azərbayc").as_deref(),
+            Some("an")
+        );
+        assert_eq!(
+            suggest(&predictor, "Bu layihə üçün təşəkk")
+                .as_deref()
+                .map(first_word),
+            Some("ür")
+        );
+    }
+
+    #[test]
+    fn dotted_capital_i_completes_like_lowercase() {
+        let predictor = bilingual();
+        assert_eq!(
+            suggest(&predictor, "Bu barədə İnformas")
+                .as_deref()
+                .map(first_word),
+            suggest(&predictor, "Bu barədə informas")
+                .as_deref()
+                .map(first_word)
+        );
+        assert!(suggest(&predictor, "Bu barədə İnformas").is_some());
+    }
+
+    #[test]
+    fn english_context_still_prefers_english_words() {
+        let predictor = bilingual();
+        assert_eq!(
+            suggest(&predictor, "Can we schedule the meet")
+                .as_deref()
+                .map(first_word),
+            Some("ing")
+        );
     }
 
     #[test]

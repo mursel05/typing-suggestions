@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use predictor::PredictorConfig;
+use predictor::{Language, PredictorConfig};
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_BLOCKED_APPS: &[&str] = &[
@@ -98,6 +98,7 @@ pub struct Config {
     pub enabled: bool,
     pub learn: bool,
     pub base_dictionary: bool,
+    pub languages: Vec<Language>,
     pub blocked_apps: Vec<String>,
     pub max_phrase_words: usize,
     pub min_confidence: f64,
@@ -114,6 +115,7 @@ impl Default for Config {
             enabled: true,
             learn: true,
             base_dictionary: true,
+            languages: vec![Language::English, Language::Azerbaijani],
             blocked_apps: DEFAULT_BLOCKED_APPS
                 .iter()
                 .map(|&app| app.to_owned())
@@ -172,6 +174,7 @@ impl Config {
             short_prefix_confidence: self.short_prefix_confidence,
             min_word_count: self.min_word_count,
             base_dictionary: self.base_dictionary,
+            languages: self.languages.clone(),
             ..PredictorConfig::default()
         }
     }

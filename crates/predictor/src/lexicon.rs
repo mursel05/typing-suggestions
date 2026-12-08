@@ -1,9 +1,11 @@
+use crate::tokenize::fold_case;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Bound;
 use std::sync::OnceLock;
 
 const ENGLISH: &str = include_str!("../data/en_30k.txt");
 const ENGLISH_BIGRAMS: &str = include_str!("../data/en_bigrams.txt");
+const AZERBAIJANI: &str = include_str!("../data/az_30k.txt");
 
 #[derive(Debug, Default)]
 struct Followers {
@@ -34,7 +36,7 @@ impl Lexicon {
         }
         let probabilities = entries
             .into_iter()
-            .map(|(word, count)| (word.to_lowercase(), count as f64 / total as f64))
+            .map(|(word, count)| (fold_case(word), count as f64 / total as f64))
             .collect();
         Self {
             probabilities,
@@ -53,9 +55,9 @@ impl Lexicon {
             let Ok(count) = count.trim().parse::<u64>() else {
                 continue;
             };
-            let followers = self.followers.entry(previous.to_lowercase()).or_default();
+            let followers = self.followers.entry(fold_case(previous)).or_default();
             followers.total += count;
-            *followers.next.entry(next.to_lowercase()).or_default() += count;
+            *followers.next.entry(fold_case(next)).or_default() += count;
         }
         self
     }
@@ -82,6 +84,11 @@ impl Lexicon {
     pub fn english() -> &'static Self {
         static ENGLISH_LEXICON: OnceLock<Lexicon> = OnceLock::new();
         ENGLISH_LEXICON.get_or_init(|| Self::parse(ENGLISH).with_bigrams(ENGLISH_BIGRAMS))
+    }
+
+    pub fn azerbaijani() -> &'static Self {
+        static AZERBAIJANI_LEXICON: OnceLock<Lexicon> = OnceLock::new();
+        AZERBAIJANI_LEXICON.get_or_init(|| Self::parse(AZERBAIJANI))
     }
 
     pub fn probability(&self, key: &str) -> f64 {
@@ -126,6 +133,15 @@ mod tests {
         assert!(lexicon.len() >= 25_000);
         assert!(lexicon.probability("the") > lexicon.probability("because"));
         assert!(lexicon.contains("tomorrow"));
+    }
+
+    #[test]
+    fn azerbaijani_lexicon_loads_common_words() {
+        let lexicon = Lexicon::azerbaijani();
+        assert!(lexicon.len() >= 25_000);
+        assert!(lexicon.probability("və") > lexicon.probability("azərbaycan"));
+        assert!(lexicon.contains("üçün"));
+        assert!(!lexicon.contains("the"));
     }
 
     #[test]

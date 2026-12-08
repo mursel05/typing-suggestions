@@ -21,7 +21,7 @@ To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matc
 
 ## Teach it your vocabulary
 
-Common English words complete out of the box from a built-in 30k-word dictionary. Your own words and phrases are learned as you type and take priority. To bootstrap it from your own writing (notes, exported emails, docs):
+Common English and Azerbaijani words complete out of the box from built-in 30k-word dictionaries; the language of the words you just typed decides which list weighs more. Your own words and phrases are learned as you type and take priority. To bootstrap it from your own writing (notes, exported emails, docs):
 
 ```powershell
 .\target\release\typing-suggestions.exe train notes.txt emails.txt
@@ -36,7 +36,8 @@ Common English words complete out of the box from a built-in 30k-word dictionary
 | --- | --- | --- |
 | `enabled` | `true` | Master switch |
 | `learn` | `true` | Update the model from typing |
-| `base_dictionary` | `true` | Complete common English words before the model has learned them |
+| `base_dictionary` | `true` | Complete common words before the model has learned them |
+| `languages` | `["en", "az"]` | Base dictionaries to use |
 | `blocked_apps` | password managers, terminals, IDEs, RDP | Executables where it stays off |
 | `max_phrase_words` | `3` | Extra words appended after a completion |
 | `min_confidence` | `0.25` | How sure the model must be before showing a completion |
@@ -58,4 +59,4 @@ cargo clippy --workspace --all-targets
 
 ## Data
 
-The English base dictionary is derived from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) (CC BY-SA 4.0); see [crates/predictor/data/README.md](crates/predictor/data/README.md).
+The English base dictionary is derived from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) (CC BY-SA 4.0) and the Azerbaijani one from [LocalDoc/azerbaijani_words_frequency](https://huggingface.co/datasets/LocalDoc/azerbaijani_words_frequency) (MIT); see [crates/predictor/data/README.md](crates/predictor/data/README.md).

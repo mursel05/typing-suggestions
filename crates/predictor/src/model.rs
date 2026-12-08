@@ -1,3 +1,4 @@
+use crate::tokenize::fold_case;
 use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -159,7 +160,7 @@ impl Model {
     }
 
     fn intern(&mut self, word: &str) -> WordId {
-        let key = word.to_lowercase();
+        let key = fold_case(word);
         if let Some(&id) = self.index.get(&key) {
             return id;
         }
@@ -181,7 +182,7 @@ impl Model {
     }
 
     pub fn id(&self, word: &str) -> Option<WordId> {
-        self.index.get(&word.to_lowercase()).copied()
+        self.index.get(&fold_case(word)).copied()
     }
 
     pub fn key(&self, id: WordId) -> &str {

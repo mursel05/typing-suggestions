@@ -1,4 +1,4 @@
-use predictor::{Predictor, PredictorConfig};
+use predictor::{Language, Predictor, PredictorConfig};
 
 const TEXTS: &[&str] = &[
     "Hello team, I wanted to remind everyone about tomorrow's meeting. Please bring your laptops because we will review the project schedule and discuss the budget. Thanks for your patience and understanding.",
@@ -7,19 +7,36 @@ const TEXTS: &[&str] = &[
     "Hello David, I hope your week is going well. I wanted to follow up on the proposal we talked about last Friday. Could you share your thoughts by Wednesday? I would be happy to help with any changes. Kind regards",
 ];
 
+const AZ_TEXTS: &[&str] = &[
+    "Salam, ümid edirəm ki, hər şey yaxşıdır. Sabah saat onda keçiriləcək görüş barədə xatırlatmaq istəyirəm. Zəhmət olmasa, layihənin son vəziyyəti haqqında qısa məlumat hazırlayın. Təşəkkür edirəm.",
+    "Hörmətli müəllim, dərs cədvəlində olan dəyişiklik barədə məlumat almaq istəyirdim. Növbəti həftə imtahan olacaqmı? Əgər mümkündürsə, mənə əlavə materialları göndərin. Hörmətlə, Mursal",
+    "Dostum, bu gün işdə çox məşğul idim, ona görə də zəngə cavab verə bilmədim. Axşam evdə olacağam, istəsən görüşək. Həmçinin keçən dəfə danışdığımız kitabı da gətirərəm.",
+];
+
 fn main() {
     let short: f64 = std::env::args()
         .nth(1)
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.25);
     let verbose = std::env::args().any(|arg| arg == "-v");
+    let languages = if std::env::args().any(|arg| arg == "--az") {
+        vec![Language::English, Language::Azerbaijani]
+    } else {
+        vec![Language::English]
+    };
     let predictor = Predictor::new(PredictorConfig {
         base_dictionary: true,
+        languages,
         short_prefix_confidence: short,
         ..PredictorConfig::default()
     });
     let (mut positions, mut shown, mut correct) = (0, 0, 0);
-    for text in TEXTS {
+    let texts = if std::env::args().any(|arg| arg == "--az-text") {
+        AZ_TEXTS
+    } else {
+        TEXTS
+    };
+    for text in texts {
         for (index, c) in text.char_indices() {
             if !c.is_alphabetic() {
                 continue;

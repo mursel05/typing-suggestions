@@ -5,3 +5,15 @@
 Changes: kept the 30,000 most frequent alphabetic words (single letters other than "a" and "i" removed), dropped common profanity and contraction fragments such as `don` and `didn`. This derived file is also distributed under CC BY-SA 4.0.
 
 `en_bigrams.txt` counts adjacent word pairs from the English sentences of [Tatoeba](https://tatoeba.org) (CC BY 2.0 FR), keeping pairs seen at least 5 times whose words are in `en_30k.txt`, up to 24 followers per word.
+
+`az_30k.txt` is derived from the [LocalDoc/azerbaijani_words_frequency](https://huggingface.co/datasets/LocalDoc/azerbaijani_words_frequency) dataset (80,000 word frequencies from the AzTC corpus: websites, news, books, Wikipedia, legislation and scientific articles), licensed under the MIT License, copyright LocalDoc.
+
+Changes: kept the 30,000 most frequent words written only in Azerbaijani Latin letters (hyphenated forms allowed), dropped a few English and web tokens such as `the`, `of` and `www`.
+
+MIT License notice for the source dataset:
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

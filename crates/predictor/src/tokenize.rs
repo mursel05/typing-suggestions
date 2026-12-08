@@ -4,6 +4,15 @@ pub enum Token<'a> {
     Boundary,
 }
 
+pub fn fold_case(word: &str) -> String {
+    let lower = word.to_lowercase();
+    if lower.contains('\u{307}') {
+        lower.replace("i\u{307}", "i")
+    } else {
+        lower
+    }
+}
+
 pub fn is_joiner(c: char) -> bool {
     matches!(c, '\'' | '’' | '-' | '_')
 }
@@ -82,6 +91,13 @@ pub fn split_context(before_caret: &str) -> Context<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folds_dotted_capital_i_to_plain_i() {
+        assert_eq!(fold_case("İmtahan"), "imtahan");
+        assert_eq!(fold_case("İMTAHAN").chars().count(), 7);
+        assert_eq!(fold_case("Hello"), "hello");
+    }
 
     #[test]
     fn tokenizes_words_and_boundaries() {

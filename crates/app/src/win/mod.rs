@@ -125,7 +125,11 @@ fn run(paths: AppPaths) -> anyhow::Result<()> {
     log::info!(
         "starting with {} learned words (base dictionary {}), config at {}",
         predictor.model().vocabulary_size(),
-        if config.base_dictionary { "on" } else { "off" },
+        if config.base_dictionary {
+            format!("{:?}", config.languages)
+        } else {
+            "off".to_owned()
+        },
         paths.config.display()
     );
 
