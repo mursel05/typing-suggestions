@@ -12,11 +12,11 @@ Ordered by priority. Each item ships on its own and is tested on Windows before 
 - **Stricter short prefixes**: nothing after 1 letter, a higher bar after 2-3 letters (on sample emails: 67% of shown suggestions right, up from 55%).
 - **Per-app on/off from the tray**: "Disable in <app>" / "Enable in <app>" for the last app you typed in, saved to `blocked_apps`.
 - **Start with Windows**: tray toggle that adds or removes a per-user Run-key entry.
+- **Release builds**: pushing a `v*` tag that matches the workspace version builds, tests and attaches a zip (exe, README, data credits, SHA-256) to a draft GitHub Release.
 
 ## Now
 
 1. **Azerbaijani base dictionary.** No ready-made openly licensed frequency list was found; build one from the Azerbaijani Wikipedia dump (CC BY-SA), same format as English. Pick the dictionary per word from both lists.
-4. **Release builds.** GitHub Releases with the exe from CI on each tag, so installing doesn't need Rust.
 
 ## Next
 

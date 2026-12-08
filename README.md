@@ -2,6 +2,10 @@
 
 Copilot-style inline word and phrase suggestions in every Windows app. Type, see gray ghost text after the caret, press **Tab** to accept or **Esc** to dismiss. Fully offline: a personal n-gram model learns from what you type and never leaves your machine.
 
+## Install
+
+Download the zip from [Releases](https://github.com/mursel05/typing-suggestions/releases), extract it and run `typing-suggestions.exe`. The exe is not code-signed yet, so SmartScreen may warn on first run.
+
 ## Build
 
 Requires Rust 1.88+ and Windows 10 1607 or later.
@@ -12,6 +16,8 @@ cargo build --release
 ```
 
 The app runs in the tray. Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, start with Windows, edit settings, reload settings or exit.
+
+To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). CI builds, tests and attaches the zip to a draft release that you publish from GitHub.
 
 ## Teach it your vocabulary
 
