@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+use super::autostart;
 use super::caret;
 use super::caret_worker::CaretWorker;
 use super::diagnostics;
@@ -221,7 +222,12 @@ unsafe extern "system" fn controller_proc(
                     name,
                     blocked: *blocked,
                 });
-                if let Some(command) = tray::show_menu(hwnd, paused, toggle) {
+                let state = tray::MenuState {
+                    paused,
+                    app: toggle,
+                    autostart: autostart::is_enabled(),
+                };
+                if let Some(command) = tray::show_menu(hwnd, state) {
                     with_app(|app| app.run_command(command));
                 }
             }
@@ -454,6 +460,15 @@ impl App {
                     Err(error) => log::error!("failed to save settings: {error}"),
                 }
                 self.on_focus_changed();
+            }
+            MenuCommand::ToggleAutostart => {
+                let enabled = !autostart::is_enabled();
+                match autostart::set_enabled(enabled) {
+                    Ok(()) => {
+                        log::info!("start with Windows {}", if enabled { "on" } else { "off" })
+                    }
+                    Err(error) => log::error!("failed to change start with Windows: {error}"),
+                }
             }
             MenuCommand::OpenConfig => {
                 let path = HSTRING::from(self.paths.config.as_os_str());

@@ -11,7 +11,7 @@ cargo build --release
 .\target\release\typing-suggestions.exe
 ```
 
-The app runs in the tray. Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, edit settings, reload settings or exit.
+The app runs in the tray. Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, start with Windows, edit settings, reload settings or exit.
 
 ## Teach it your vocabulary
 

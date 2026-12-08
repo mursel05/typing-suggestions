@@ -1,3 +1,4 @@
+mod autostart;
 mod caret;
 mod caret_worker;
 mod controller;
