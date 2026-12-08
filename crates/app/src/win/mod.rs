@@ -122,8 +122,9 @@ fn run(paths: AppPaths) -> anyhow::Result<()> {
     let config = Config::load_or_create(&paths.config)?;
     let predictor = load_predictor(&paths, &config)?;
     log::info!(
-        "starting with {} known words, config at {}",
+        "starting with {} learned words (base dictionary {}), config at {}",
         predictor.model().vocabulary_size(),
+        if config.base_dictionary { "on" } else { "off" },
         paths.config.display()
     );
 

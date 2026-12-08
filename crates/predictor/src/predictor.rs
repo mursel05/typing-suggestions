@@ -148,7 +148,8 @@ impl Predictor {
             return Some(Suggestion { text });
         }
 
-        let (word, suffix) = self.complete_word(context.partial, ids)?;
+        let previous = context.previous.last().map(|word| word.to_lowercase());
+        let (word, suffix) = self.complete_word(context.partial, ids, previous.as_deref())?;
         let mut text = suffix;
         if let Some(word) = word {
             self.extend_phrase(&mut text, ids.second, word, is_shouting(context.partial));
@@ -184,18 +185,18 @@ impl Predictor {
         self.model.bigram(ids.second?)
     }
 
-    fn unigram(&self, key: &str, id: Option<WordId>) -> f64 {
+    fn unigram(&self, key: &str, id: Option<WordId>, previous: Option<&str>) -> f64 {
         let Some(lexicon) = self.lexicon else {
             return id.map_or(0.0, |id| self.model.unigram_probability(id));
         };
         let count = id.map_or(0.0, |id| f64::from(self.model.count(id)));
         let observed = self.model.total() as f64;
-        (count + DICTIONARY_PRIOR_WEIGHT * lexicon.probability(key))
+        (count + DICTIONARY_PRIOR_WEIGHT * lexicon.conditional(previous, key))
             / (observed + DICTIONARY_PRIOR_WEIGHT)
     }
 
-    fn score(&self, ids: ContextIds, key: &str, id: Option<WordId>) -> f64 {
-        let unigram = self.unigram(key, id);
+    fn score(&self, ids: ContextIds, key: &str, id: Option<WordId>, previous: Option<&str>) -> f64 {
+        let unigram = self.unigram(key, id, previous);
         let Some(id) = id else {
             return match (self.trigram(ids), self.bigram(ids)) {
                 (Some(_), Some(_)) => 0.1 * unigram,
@@ -212,7 +213,12 @@ impl Predictor {
         }
     }
 
-    fn complete_word(&self, partial: &str, ids: ContextIds) -> Option<(Option<WordId>, String)> {
+    fn complete_word(
+        &self,
+        partial: &str,
+        ids: ContextIds,
+        previous: Option<&str>,
+    ) -> Option<(Option<WordId>, String)> {
         let prefix = partial.to_lowercase();
         let prefix_chars = prefix.chars().count();
         let mut candidates: HashSet<String> = HashSet::new();
@@ -239,13 +245,21 @@ impl Predictor {
                     .take(MAX_COMPLETION_SCAN)
                     .map(str::to_owned),
             );
+            if let Some(previous) = previous {
+                candidates.extend(
+                    lexicon
+                        .followers(previous)
+                        .filter(|key| key.starts_with(&prefix))
+                        .map(str::to_owned),
+                );
+            }
         }
 
         let mut total = 0.0;
         let mut best: Option<(&str, Option<WordId>, f64)> = None;
         for key in &candidates {
             let id = self.model.id(key);
-            let score = self.score(ids, key, id);
+            let score = self.score(ids, key, id, previous);
             total += score;
             let long_enough = key.chars().count() >= prefix_chars + self.config.min_suffix_chars;
             let known = id.is_some_and(|id| self.model.count(id) >= self.config.min_word_count)

@@ -1,12 +1,22 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Bound;
 use std::sync::OnceLock;
 
 const ENGLISH: &str = include_str!("../data/en_30k.txt");
+const ENGLISH_BIGRAMS: &str = include_str!("../data/en_bigrams.txt");
+
+#[derive(Debug, Default)]
+struct Followers {
+    total: u64,
+    next: HashMap<String, u64>,
+}
+
+const BIGRAM_WEIGHT: f64 = 0.7;
 
 #[derive(Debug, Default)]
 pub struct Lexicon {
     probabilities: BTreeMap<String, f64>,
+    followers: HashMap<String, Followers>,
 }
 
 impl Lexicon {
@@ -26,12 +36,49 @@ impl Lexicon {
             .into_iter()
             .map(|(word, count)| (word.to_lowercase(), count as f64 / total as f64))
             .collect();
-        Self { probabilities }
+        Self {
+            probabilities,
+            followers: HashMap::new(),
+        }
+    }
+
+    pub fn with_bigrams(mut self, source: &str) -> Self {
+        for line in source.lines() {
+            let mut fields = line.split(' ');
+            let (Some(previous), Some(next), Some(count)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            let Ok(count) = count.trim().parse::<u64>() else {
+                continue;
+            };
+            let followers = self.followers.entry(previous.to_lowercase()).or_default();
+            followers.total += count;
+            *followers.next.entry(next.to_lowercase()).or_default() += count;
+        }
+        self
+    }
+
+    pub fn conditional(&self, previous: Option<&str>, key: &str) -> f64 {
+        let unigram = self.probability(key);
+        let Some(followers) = previous.and_then(|previous| self.followers.get(previous)) else {
+            return unigram;
+        };
+        let bigram = followers.next.get(key).copied().unwrap_or(0) as f64 / followers.total as f64;
+        BIGRAM_WEIGHT * bigram + (1.0 - BIGRAM_WEIGHT) * unigram
+    }
+
+    pub fn followers<'a>(&'a self, previous: &str) -> impl Iterator<Item = &'a str> + 'a {
+        self.followers
+            .get(previous)
+            .into_iter()
+            .flat_map(|followers| followers.next.keys().map(String::as_str))
     }
 
     pub fn english() -> &'static Self {
         static ENGLISH_LEXICON: OnceLock<Lexicon> = OnceLock::new();
-        ENGLISH_LEXICON.get_or_init(|| Self::parse(ENGLISH))
+        ENGLISH_LEXICON.get_or_init(|| Self::parse(ENGLISH).with_bigrams(ENGLISH_BIGRAMS))
     }
 
     pub fn probability(&self, key: &str) -> f64 {
@@ -85,6 +132,21 @@ mod tests {
         words.sort_unstable();
         assert_eq!(words, vec!["hello", "help"]);
         assert!((lexicon.probability("hello") - 10.0 / 18.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bigrams_condition_on_previous_word() {
+        let lexicon = Lexicon::parse("regarding 50\nregards 10\nhappened 40\nhappy 20\n")
+            .with_bigrams("kind regards 9\nkind of 1\nbe happy 5\n");
+        assert!(
+            lexicon.conditional(Some("kind"), "regards")
+                > lexicon.conditional(Some("kind"), "regarding")
+        );
+        assert!(lexicon.conditional(None, "regarding") > lexicon.conditional(None, "regards"));
+        assert!(
+            lexicon.conditional(Some("be"), "happy") > lexicon.conditional(Some("be"), "happened")
+        );
+        assert_eq!(lexicon.followers("kind").count(), 2);
     }
 
     #[test]
