@@ -101,6 +101,7 @@ pub struct Config {
     pub languages: Vec<Language>,
     pub typo_correction: bool,
     pub never_suggest: Vec<String>,
+    pub encrypt_model: bool,
     pub blocked_apps: Vec<String>,
     pub max_phrase_words: usize,
     pub min_confidence: f64,
@@ -120,6 +121,7 @@ impl Default for Config {
             languages: vec![Language::English, Language::Azerbaijani],
             typo_correction: true,
             never_suggest: Vec::new(),
+            encrypt_model: true,
             blocked_apps: DEFAULT_BLOCKED_APPS
                 .iter()
                 .map(|&app| app.to_owned())

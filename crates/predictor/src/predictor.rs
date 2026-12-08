@@ -72,6 +72,24 @@ impl Suggestion {
     }
 }
 
+pub trait Sealer {
+    fn seal(&self, plain: Vec<u8>) -> io::Result<Vec<u8>>;
+    fn open(&self, stored: Vec<u8>) -> io::Result<Vec<u8>>;
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Plain;
+
+impl Sealer for Plain {
+    fn seal(&self, plain: Vec<u8>) -> io::Result<Vec<u8>> {
+        Ok(plain)
+    }
+
+    fn open(&self, stored: Vec<u8>) -> io::Result<Vec<u8>> {
+        Ok(stored)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PersistError {
     #[error("model file I/O failed: {0}")]
@@ -180,13 +198,21 @@ impl Predictor {
         true
     }
 
-    pub fn load(path: &Path, config: PredictorConfig) -> Result<Self, PersistError> {
-        let bytes = fs::read(path)?;
+    pub fn load(
+        path: &Path,
+        config: PredictorConfig,
+        sealer: &dyn Sealer,
+    ) -> Result<Self, PersistError> {
+        let bytes = sealer.open(fs::read(path)?)?;
         Ok(Self::with_model(Model::from_bytes(&bytes)?, config))
     }
 
-    pub fn load_or_default(path: &Path, config: PredictorConfig) -> Result<Self, PersistError> {
-        match Self::load(path, config.clone()) {
+    pub fn load_or_default(
+        path: &Path,
+        config: PredictorConfig,
+        sealer: &dyn Sealer,
+    ) -> Result<Self, PersistError> {
+        match Self::load(path, config.clone(), sealer) {
             Err(PersistError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
                 Ok(Self::new(config))
             }
@@ -194,12 +220,12 @@ impl Predictor {
         }
     }
 
-    pub fn save(&self, path: &Path) -> Result<(), PersistError> {
+    pub fn save(&self, path: &Path, sealer: &dyn Sealer) -> Result<(), PersistError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let temporary = path.with_extension("tmp");
-        fs::write(&temporary, self.model.to_bytes()?)?;
+        fs::write(&temporary, sealer.seal(self.model.to_bytes()?)?)?;
         fs::rename(&temporary, path)?;
         Ok(())
     }
@@ -838,12 +864,37 @@ mod tests {
         assert_eq!(suggest(&predictor, "al"), None);
     }
 
+    struct Xor;
+
+    impl Sealer for Xor {
+        fn seal(&self, plain: Vec<u8>) -> io::Result<Vec<u8>> {
+            Ok(plain.into_iter().map(|byte| byte ^ 0x5a).collect())
+        }
+
+        fn open(&self, stored: Vec<u8>) -> io::Result<Vec<u8>> {
+            self.seal(stored)
+        }
+    }
+
+    #[test]
+    fn saves_and_loads_through_a_sealer() {
+        let predictor = trained(&["persistence works"; 3]);
+        let path =
+            std::env::temp_dir().join(format!("predictor-sealed-{}.bin", std::process::id()));
+        predictor.save(&path, &Xor).unwrap();
+        let stored = std::fs::read(&path).unwrap();
+        assert!(!stored.windows(11).any(|window| window == b"persistence"));
+        let restored = Predictor::load(&path, PredictorConfig::default(), &Xor).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(suggest(&restored, "persi"), Some("stence works".into()));
+    }
+
     #[test]
     fn saves_and_loads() {
         let predictor = trained(&["persistence works"; 3]);
         let path = std::env::temp_dir().join(format!("predictor-test-{}.bin", std::process::id()));
-        predictor.save(&path).unwrap();
-        let restored = Predictor::load(&path, PredictorConfig::default()).unwrap();
+        predictor.save(&path, &Plain).unwrap();
+        let restored = Predictor::load(&path, PredictorConfig::default(), &Plain).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(suggest(&restored, "persi"), Some("stence works".into()));
     }

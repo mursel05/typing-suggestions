@@ -65,7 +65,7 @@ The hook thread runs at time-critical priority and the process opts out of Windo
 - Defaults block password managers, terminals, IDEs with their own completion, and remote-desktop clients (Tab has meaning there).
 - Tokens with more than two digits (card numbers, codes, phone numbers) are never learned.
 - `learn = false` keeps suggesting from the existing model without updating it.
-- The model lives at `%LOCALAPPDATA%\typing-suggestions\model.bin` and never leaves the machine.
+- The model lives at `%LOCALAPPDATA%\typing-suggestions\model.bin`, encrypted with DPAPI for the current Windows user, and never leaves the machine.
 
 ## Prediction
 

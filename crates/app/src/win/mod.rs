@@ -3,6 +3,7 @@ mod caret;
 mod caret_worker;
 mod controller;
 mod diagnostics;
+mod dpapi;
 mod focus;
 mod inject;
 mod keyboard;
@@ -102,8 +103,23 @@ fn disable_power_throttling() {
 }
 
 fn load_predictor(paths: &AppPaths, config: &Config) -> anyhow::Result<Predictor> {
-    Predictor::load_or_default(&paths.model, config.predictor_config())
-        .with_context(|| format!("failed to load model from {}", paths.model.display()))
+    let sealer = sealer(config);
+    let predictor = Predictor::load_or_default(&paths.model, config.predictor_config(), &sealer)
+        .with_context(|| format!("failed to load model from {}", paths.model.display()))?;
+    let stored_plain = fs::read(&paths.model).is_ok_and(|stored| !dpapi::is_sealed(&stored));
+    if config.encrypt_model && stored_plain {
+        predictor
+            .save(&paths.model, &sealer)
+            .with_context(|| format!("failed to encrypt model at {}", paths.model.display()))?;
+        log::info!("encrypted existing model with DPAPI");
+    }
+    Ok(predictor)
+}
+
+pub(crate) fn sealer(config: &Config) -> dpapi::Dpapi {
+    dpapi::Dpapi {
+        encrypt: config.encrypt_model,
+    }
 }
 
 fn run(paths: AppPaths) -> anyhow::Result<()> {
@@ -163,7 +179,7 @@ fn train(paths: &AppPaths, files: Vec<PathBuf>) -> anyhow::Result<()> {
         predictor.learn(&String::from_utf8_lossy(&bytes));
         println!("learned {}", file.display());
     }
-    predictor.save(&paths.model)?;
+    predictor.save(&paths.model, &sealer(&config))?;
     println!(
         "model saved to {} ({} words)",
         paths.model.display(),

@@ -531,7 +531,11 @@ impl App {
         if !self.session.take_dirty() {
             return;
         }
-        if let Err(error) = self.session.predictor().save(&self.paths.model) {
+        if let Err(error) = self
+            .session
+            .predictor()
+            .save(&self.paths.model, &super::sealer(&self.config))
+        {
             log::error!(
                 "failed to save model to {}: {error}",
                 self.paths.model.display()
