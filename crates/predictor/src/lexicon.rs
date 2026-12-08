@@ -65,8 +65,11 @@ impl Lexicon {
         let Some(followers) = previous.and_then(|previous| self.followers.get(previous)) else {
             return unigram;
         };
-        let bigram = followers.next.get(key).copied().unwrap_or(0) as f64 / followers.total as f64;
-        BIGRAM_WEIGHT * bigram + (1.0 - BIGRAM_WEIGHT) * unigram
+        let Some(&count) = followers.next.get(key) else {
+            return unigram;
+        };
+        let bigram = count as f64 / followers.total as f64;
+        unigram.max(BIGRAM_WEIGHT * bigram + (1.0 - BIGRAM_WEIGHT) * unigram)
     }
 
     pub fn followers<'a>(&'a self, previous: &str) -> impl Iterator<Item = &'a str> + 'a {
@@ -147,6 +150,17 @@ mod tests {
             lexicon.conditional(Some("be"), "happy") > lexicon.conditional(Some("be"), "happened")
         );
         assert_eq!(lexicon.followers("kind").count(), 2);
+    }
+
+    #[test]
+    fn words_missing_from_a_truncated_follower_list_keep_their_prior() {
+        let lexicon = Lexicon::parse("tomorrow 30\nknow 50\nare 40\n")
+            .with_bigrams("you know 90\nyou are 80\n");
+        assert_eq!(
+            lexicon.conditional(Some("you"), "tomorrow"),
+            lexicon.probability("tomorrow")
+        );
+        assert!(lexicon.conditional(Some("you"), "know") >= lexicon.probability("know"));
     }
 
     #[test]
