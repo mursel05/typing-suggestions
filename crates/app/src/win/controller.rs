@@ -36,6 +36,7 @@ const STATS_INTERVAL_MS: u32 = 30 * 1000;
 const REFRESH_DELAY_MS: u32 = 30;
 const CONTEXT_CHARS: i32 = 400;
 const SAVE_INTERVAL_MS: u32 = 5 * 60 * 1000;
+const CORRECTION_MARK: &str = "\u{2009}\u{2192} ";
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -255,8 +256,8 @@ impl App {
         state.mark_hidden();
         let mut injection = None;
         for event in events {
-            if let Some(text) = self.session.handle(event) {
-                injection = Some(text);
+            if let Some(accepted) = self.session.handle(event) {
+                injection = Some(accepted);
             }
         }
         match self.continued_display() {
@@ -269,8 +270,8 @@ impl App {
             }
             _ => self.hide(),
         }
-        if let Some(text) = injection
-            && !inject::send_text(&text)
+        if let Some(accepted) = injection
+            && !inject::send_replacement(accepted.erase, &accepted.text)
         {
             log::warn!("SendInput rejected the accepted suggestion");
         }
@@ -280,6 +281,9 @@ impl App {
 
     fn continued_display(&self) -> Option<(String, String)> {
         let displayed = self.displayed.as_deref()?;
+        if self.session.is_correction() || displayed.starts_with(CORRECTION_MARK) {
+            return None;
+        }
         let next = self.session.suggestion()?;
         let consumed = displayed.strip_suffix(next)?;
         (!consumed.is_empty()).then(|| (consumed.to_owned(), next.to_owned()))
@@ -295,7 +299,7 @@ impl App {
         if self.session.needs_context() {
             context_caret = diagnostics::timed("text context read", || self.seed_context());
         }
-        let Some(text) = self.session.suggestion().map(str::to_owned) else {
+        let Some(text) = self.display_text() else {
             diagnostics::record_outcome(diagnostics::Outcome::NoPrediction);
             self.hide();
             return;
@@ -319,10 +323,19 @@ impl App {
         if state.paused.load(Ordering::Relaxed) || self.session.is_suspended() {
             return;
         }
-        match self.session.suggestion().map(str::to_owned) {
+        match self.display_text() {
             Some(text) => self.show_at(&text, result.caret),
             None => self.hide(),
         }
+    }
+
+    fn display_text(&self) -> Option<String> {
+        let text = self.session.suggestion()?;
+        Some(if self.session.is_correction() {
+            format!("{CORRECTION_MARK}{text}")
+        } else {
+            text.to_owned()
+        })
     }
 
     fn show_at(&mut self, text: &str, caret: Option<caret::CaretRect>) {

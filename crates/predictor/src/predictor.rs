@@ -1,5 +1,5 @@
 use crate::tokenize::fold_case;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -14,6 +14,12 @@ const DICTIONARY_PRIOR_WEIGHT: f64 = 20_000.0;
 const SHORT_PREFIX_CHARS: usize = 3;
 const MIN_PREFIX_CHARS: usize = 2;
 const ALTERNATIVE_MIN_SHARE: f64 = 0.02;
+const TYPO_MIN_PREFIX_CHARS: usize = 4;
+const TYPO_SCAN_PER_VARIANT: usize = 256;
+const TYPO_MIN_SHARE: f64 = 0.5;
+const TYPO_MAX_EXTRA_CHARS: usize = 3;
+const TYPO_TRANSPOSITION_WEIGHT: f64 = 1.0;
+const TYPO_EDIT_WEIGHT: f64 = 0.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PredictorConfig {
@@ -27,6 +33,7 @@ pub struct PredictorConfig {
     pub max_phrase_words: usize,
     pub base_dictionary: bool,
     pub languages: Vec<Language>,
+    pub typo_correction: bool,
 }
 
 impl Default for PredictorConfig {
@@ -42,6 +49,7 @@ impl Default for PredictorConfig {
             max_phrase_words: 3,
             base_dictionary: false,
             languages: vec![Language::English],
+            typo_correction: true,
         }
     }
 }
@@ -49,6 +57,17 @@ impl Default for PredictorConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
     pub text: String,
+    pub erase: usize,
+}
+
+impl Suggestion {
+    fn append(text: String) -> Self {
+        Self { text, erase: 0 }
+    }
+
+    pub fn is_correction(&self) -> bool {
+        self.erase > 0
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -171,17 +190,108 @@ impl Predictor {
             let first = self.next_word(ids, self.config.next_word_min_probability)?;
             let mut text = self.model.display(first).to_owned();
             self.extend_phrase(&mut text, ids.second, first, false);
-            return Some(Suggestion { text });
+            return Some(Suggestion::append(text));
         }
 
         let previous = context.previous.last().map(|word| fold_case(word));
         let mix = self.dictionary.mix(&context.previous);
-        let (word, suffix) = self.complete_word(context.partial, ids, previous.as_deref(), &mix)?;
+        let Some((word, suffix)) =
+            self.complete_word(context.partial, ids, previous.as_deref(), &mix)
+        else {
+            let likely_name = !context.previous.is_empty()
+                && context
+                    .partial
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_uppercase)
+                && !is_shouting(context.partial);
+            if likely_name {
+                return None;
+            }
+            let corrected = self.correct_word(context.partial, ids, previous.as_deref(), &mix)?;
+            return Some(Suggestion {
+                text: corrected,
+                erase: context.partial.chars().count(),
+            });
+        };
         let mut text = suffix;
         if let Some(word) = word {
             self.extend_phrase(&mut text, ids.second, word, is_shouting(context.partial));
         }
-        Some(Suggestion { text })
+        Some(Suggestion::append(text))
+    }
+
+    fn correct_word(
+        &self,
+        partial: &str,
+        ids: ContextIds,
+        previous: Option<&str>,
+        mix: &LanguageMix,
+    ) -> Option<String> {
+        if !self.config.typo_correction {
+            return None;
+        }
+        let prefix = fold_case(partial);
+        let chars: Vec<char> = prefix.chars().collect();
+        if chars.len() < TYPO_MIN_PREFIX_CHARS || !chars.iter().all(|c| c.is_alphabetic()) {
+            return None;
+        }
+        if self.has_known_completion(&prefix) {
+            return None;
+        }
+        let mut scored: HashMap<String, (Option<WordId>, f64)> = HashMap::new();
+        for (variant, weight) in single_edits(&chars) {
+            let keys: Vec<String> = self
+                .model
+                .completions(&variant)
+                .take(TYPO_SCAN_PER_VARIANT)
+                .map(|id| self.model.key(id).to_owned())
+                .chain(
+                    self.dictionary
+                        .completions(&variant, TYPO_SCAN_PER_VARIANT)
+                        .map(str::to_owned),
+                )
+                .collect();
+            for key in keys {
+                let length = key.chars().count();
+                if length < chars.len() || length > chars.len() + TYPO_MAX_EXTRA_CHARS {
+                    continue;
+                }
+                let id = self.model.id(&key);
+                if !self.is_known(&key, id) {
+                    continue;
+                }
+                let score = weight * self.score(ids, &key, id, previous, mix);
+                let entry = scored.entry(key).or_insert((id, 0.0));
+                entry.1 = entry.1.max(score);
+            }
+        }
+        let total: f64 = scored.values().map(|(_, score)| score).sum();
+        let (key, (id, score)) = scored
+            .into_iter()
+            .max_by(|a, b| a.1.1.total_cmp(&b.1.1).then_with(|| b.0.cmp(&a.0)))?;
+        if total <= 0.0 || score / total < TYPO_MIN_SHARE {
+            return None;
+        }
+        let display = match id {
+            Some(id) if self.model.has_forms(id) => self.model.display(id).to_owned(),
+            _ => display_form(&key),
+        };
+        Some(match_case(partial, &display))
+    }
+
+    fn is_known(&self, key: &str, id: Option<WordId>) -> bool {
+        id.is_some_and(|id| self.model.count(id) >= self.config.min_word_count)
+            || self.dictionary.contains(key)
+    }
+
+    fn has_known_completion(&self, prefix: &str) -> bool {
+        self.dictionary.completions(prefix, 1).next().is_some()
+            || self
+                .model
+                .completions(prefix)
+                .take(MAX_COMPLETION_SCAN)
+                .any(|id| self.model.count(id) >= self.config.min_word_count)
     }
 
     fn context_ids(&self, previous: &[&str]) -> ContextIds {
@@ -302,9 +412,7 @@ impl Predictor {
             let score = self.score(ids, &key, id, previous, mix);
             total += score;
             let long_enough = key.chars().count() >= prefix_chars + self.config.min_suffix_chars;
-            let known = id.is_some_and(|id| self.model.count(id) >= self.config.min_word_count)
-                || self.dictionary.contains(&key);
-            if long_enough && known {
+            if long_enough && self.is_known(&key, id) {
                 ranked.push(RankedCompletion { key, id, score });
             }
         }
@@ -426,6 +534,53 @@ impl Predictor {
     }
 }
 
+const TYPO_ALPHABET: &str = "abcdefghijklmnopqrstuvwxyzçəğıöşü";
+
+fn single_edits(chars: &[char]) -> Vec<(String, f64)> {
+    let collect = |letters: &[char]| letters.iter().collect::<String>();
+    let mut edits = Vec::new();
+    for index in 0..chars.len().saturating_sub(1) {
+        if chars[index] != chars[index + 1] {
+            let mut swapped = chars.to_vec();
+            swapped.swap(index, index + 1);
+            edits.push((collect(&swapped), TYPO_TRANSPOSITION_WEIGHT));
+        }
+    }
+    for index in 0..chars.len() {
+        let mut removed = chars.to_vec();
+        removed.remove(index);
+        edits.push((collect(&removed), TYPO_EDIT_WEIGHT));
+        for letter in TYPO_ALPHABET
+            .chars()
+            .filter(|&letter| letter != chars[index])
+        {
+            let mut replaced = chars.to_vec();
+            replaced[index] = letter;
+            edits.push((collect(&replaced), TYPO_EDIT_WEIGHT));
+        }
+    }
+    for index in 0..=chars.len() {
+        for letter in TYPO_ALPHABET.chars() {
+            let mut inserted = chars.to_vec();
+            inserted.insert(index, letter);
+            edits.push((collect(&inserted), TYPO_EDIT_WEIGHT));
+        }
+    }
+    edits
+}
+
+fn match_case(typed: &str, word: &str) -> String {
+    if is_shouting(typed) {
+        return word.to_uppercase();
+    }
+    let starts_upper = typed.chars().next().is_some_and(char::is_uppercase);
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) if starts_upper => first.to_uppercase().chain(chars).collect(),
+        _ => word.to_owned(),
+    }
+}
+
 fn is_shouting(partial: &str) -> bool {
     let letters: Vec<char> = partial.chars().filter(|c| c.is_alphabetic()).collect();
     letters.len() >= 2 && letters.iter().all(|c| c.is_uppercase())
@@ -493,6 +648,48 @@ mod tests {
                 .map(first_word),
             Some("ing")
         );
+    }
+
+    #[test]
+    fn corrects_one_typo_when_the_prefix_matches_nothing() {
+        let predictor = bilingual();
+        let corrected = predictor.suggest("Thanks for the informaiton").unwrap();
+        assert_eq!(corrected.text, "information");
+        assert_eq!(corrected.erase, 11);
+        assert!(corrected.is_correction());
+        assert_eq!(
+            predictor.suggest("Becuase").map(|s| s.text).as_deref(),
+            Some("Because")
+        );
+        assert_eq!(
+            predictor
+                .suggest("Bu gün Hörmətlu")
+                .map(|s| s.text)
+                .as_deref(),
+            None
+        );
+        assert_eq!(
+            predictor.suggest("hörmətlu").map(|s| s.text).as_deref(),
+            Some("hörmətli")
+        );
+    }
+
+    #[test]
+    fn leaves_capitalized_words_mid_sentence_and_unknown_jargon_alone() {
+        let predictor = bilingual();
+        assert_eq!(predictor.suggest("Hi Mursa"), None);
+        assert_eq!(predictor.suggest("deploy to kubernetes"), None);
+        assert_eq!(predictor.suggest("the qwrt"), None);
+    }
+
+    #[test]
+    fn typo_correction_can_be_turned_off() {
+        let predictor = Predictor::new(PredictorConfig {
+            base_dictionary: true,
+            typo_correction: false,
+            ..PredictorConfig::default()
+        });
+        assert_eq!(predictor.suggest("the meetign"), None);
     }
 
     #[test]

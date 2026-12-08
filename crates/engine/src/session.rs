@@ -1,4 +1,4 @@
-use predictor::{Predictor, PredictorConfig, is_joiner};
+use predictor::{Predictor, PredictorConfig, Suggestion, is_joiner};
 
 const MAX_BUFFER_BYTES: usize = 4096;
 const KEEP_BUFFER_BYTES: usize = 1024;
@@ -22,6 +22,7 @@ pub struct Session {
     predictor: Predictor,
     buffer: String,
     suggestion: Option<String>,
+    erase: usize,
     alternatives: Vec<String>,
     alternative_index: usize,
     dismissed: bool,
@@ -38,6 +39,7 @@ impl Session {
             predictor,
             buffer: String::new(),
             suggestion: None,
+            erase: 0,
             alternatives: Vec::new(),
             alternative_index: 0,
             dismissed: false,
@@ -49,7 +51,7 @@ impl Session {
         }
     }
 
-    pub fn handle(&mut self, input: Input) -> Option<String> {
+    pub fn handle(&mut self, input: Input) -> Option<Suggestion> {
         if self.suspended {
             return None;
         }
@@ -89,10 +91,14 @@ impl Session {
             Input::Cycle => {}
             Input::Accept => {
                 if let Some(text) = self.suggestion.take() {
+                    let erase = std::mem::take(&mut self.erase);
+                    for _ in 0..erase {
+                        self.buffer.pop();
+                    }
                     self.buffer.push_str(&text);
                     self.dismissed = true;
                     self.trim_buffer();
-                    injected = Some(text);
+                    injected = Some(Suggestion { text, erase });
                 }
             }
         }
@@ -136,6 +142,10 @@ impl Session {
         self.suggestion.as_deref()
     }
 
+    pub fn is_correction(&self) -> bool {
+        self.suggestion.is_some() && self.erase > 0
+    }
+
     pub fn buffer(&self) -> &str {
         &self.buffer
     }
@@ -148,6 +158,7 @@ impl Session {
         if suspended && !self.suspended {
             self.buffer.clear();
             self.suggestion = None;
+            self.erase = 0;
             self.seed_len = 0;
         }
         if !suspended && self.suspended {
@@ -185,6 +196,9 @@ impl Session {
 
     fn cycle(&mut self) {
         if self.alternatives.is_empty() {
+            if self.erase > 0 {
+                return;
+            }
             let current = self.suggestion.clone();
             let mut alternatives: Vec<String> = current.iter().cloned().collect();
             let current_word = current
@@ -211,13 +225,13 @@ impl Session {
     fn refresh(&mut self) {
         self.alternatives.clear();
         self.alternative_index = 0;
-        self.suggestion = if self.dismissed {
+        let suggestion = if self.dismissed {
             None
         } else {
-            self.predictor
-                .suggest(&self.buffer)
-                .map(|suggestion| suggestion.text)
+            self.predictor.suggest(&self.buffer)
         };
+        self.erase = suggestion.as_ref().map_or(0, |suggestion| suggestion.erase);
+        self.suggestion = suggestion.map(|suggestion| suggestion.text);
     }
 
     fn commit(&mut self, complete: bool) {
@@ -342,7 +356,10 @@ mod tests {
         session.handle(Input::Cycle);
         assert_eq!(session.suggestion(), Some("ort"));
         session.handle(Input::Cycle);
-        assert_eq!(session.handle(Input::Accept).as_deref(), Some("air"));
+        assert_eq!(
+            session.handle(Input::Accept).map(|accepted| accepted.text),
+            Some("air".to_owned())
+        );
         assert!(session.buffer().ends_with("repair"));
     }
 
@@ -368,12 +385,36 @@ mod tests {
     }
 
     #[test]
+    fn accepting_a_correction_replaces_the_typed_word() {
+        let mut session = session_with(&["meeting"; 3]);
+        type_text(&mut session, "the meetign");
+        assert!(session.is_correction());
+        assert_eq!(session.suggestion(), Some("meeting"));
+        let accepted = session.handle(Input::Accept);
+        assert_eq!(
+            accepted,
+            Some(Suggestion {
+                text: "meeting".to_owned(),
+                erase: 7
+            })
+        );
+        assert_eq!(session.buffer(), "the meeting");
+        assert!(!session.is_correction());
+    }
+
+    #[test]
     fn suggests_while_typing_and_accepts() {
         let mut session = session_with(&["typing suggestions rock"; 3]);
         type_text(&mut session, "typing sugg");
         assert_eq!(session.suggestion(), Some("estions rock"));
         let injected = session.handle(Input::Accept);
-        assert_eq!(injected.as_deref(), Some("estions rock"));
+        assert_eq!(
+            injected,
+            Some(Suggestion {
+                text: "estions rock".to_owned(),
+                erase: 0
+            })
+        );
         assert_eq!(session.buffer(), "typing suggestions rock");
         assert_eq!(session.suggestion(), None);
     }

@@ -37,6 +37,7 @@ Common English and Azerbaijani words complete out of the box from built-in 30k-w
 | `enabled` | `true` | Master switch |
 | `learn` | `true` | Update the model from typing |
 | `base_dictionary` | `true` | Complete common words before the model has learned them |
+| `typo_correction` | `true` | Offer the corrected word (shown as `→ word`) when what you typed matches no known word; Tab replaces it |
 | `languages` | `["en", "az"]` | Base dictionaries to use |
 | `blocked_apps` | password managers, terminals, IDEs, RDP | Executables where it stays off |
 | `max_phrase_words` | `3` | Extra words appended after a completion |
