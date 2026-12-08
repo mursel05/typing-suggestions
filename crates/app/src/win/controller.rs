@@ -29,6 +29,7 @@ use super::tray::{self, MenuCommand, Tray};
 
 const CLASS_NAME: PCWSTR = w!("TypingSuggestionsController");
 const WM_APP_FOCUS: u32 = WM_APP + 3;
+const WM_APP_MENU: u32 = WM_APP + 5;
 const TIMER_REFRESH: usize = 1;
 const TIMER_SAVE: usize = 2;
 const TIMER_STATS: usize = 3;
@@ -41,6 +42,7 @@ const CORRECTION_MARK: &str = "\u{2009}\u{2192} ";
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static TASKBAR_CREATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static DEFERRED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
 struct App {
@@ -171,10 +173,40 @@ fn unix_seconds() -> u64 {
 }
 
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    APP.with(|cell| {
+    let result = APP.with(|cell| {
         let mut guard = cell.try_borrow_mut().ok()?;
         guard.as_mut().map(f)
-    })
+    });
+    if result.is_some() {
+        flush_deferred();
+    }
+    result
+}
+
+fn with_app_or_defer<R>(message: u32, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    let busy = APP.with(|cell| cell.try_borrow_mut().is_err());
+    if busy {
+        DEFERRED.with(|deferred| {
+            let mut deferred = deferred.borrow_mut();
+            if !deferred.contains(&message) {
+                deferred.push(message);
+            }
+        });
+        return None;
+    }
+    with_app(f)
+}
+
+fn flush_deferred() {
+    let messages = DEFERRED.with(|deferred| std::mem::take(&mut *deferred.borrow_mut()));
+    if messages.is_empty() {
+        return;
+    }
+    if let Some(hwnd) = shared().controller() {
+        for message in messages {
+            repost(hwnd, message);
+        }
+    }
 }
 
 fn repost(hwnd: HWND, message: u32) {
@@ -203,17 +235,14 @@ unsafe extern "system" fn controller_proc(
 ) -> LRESULT {
     match message {
         WM_APP_INPUT | WM_APP_FOCUS => {
-            let handled = with_app(|app| match message {
+            with_app_or_defer(message, |app| match message {
                 WM_APP_INPUT => diagnostics::timed("input handling", || app.drain_input()),
                 _ => diagnostics::timed("focus check", || app.on_focus_changed()),
             });
-            if handled.is_none() {
-                repost(hwnd, message);
-            }
             LRESULT(0)
         }
         WM_APP_CARET => {
-            with_app(App::on_caret);
+            with_app_or_defer(message, App::on_caret);
             LRESULT(0)
         }
         WM_TIMER => {
@@ -232,13 +261,18 @@ unsafe extern "system" fn controller_proc(
         WM_APP_TRAY => {
             let event = lparam.0 as u32;
             if event == WM_RBUTTONUP || event == WM_LBUTTONDBLCLK {
+                repost(hwnd, WM_APP_MENU);
+            }
+            LRESULT(0)
+        }
+        WM_APP_MENU => {
+            let menu_app = with_app_or_defer(message, |app| {
+                app.last_app
+                    .as_deref()
+                    .map(|path| (app_name(path).to_owned(), app.config.is_blocked(path)))
+            });
+            if let Some(app) = menu_app {
                 let paused = shared().paused.load(Ordering::Relaxed);
-                let app = with_app(|app| {
-                    app.last_app
-                        .as_deref()
-                        .map(|path| (app_name(path).to_owned(), app.config.is_blocked(path)))
-                })
-                .flatten();
                 let toggle = app.as_ref().map(|(name, blocked)| tray::AppToggle {
                     name,
                     blocked: *blocked,
@@ -261,7 +295,7 @@ unsafe extern "system" fn controller_proc(
             LRESULT(0)
         }
         _ if message != 0 && message == TASKBAR_CREATED.with(|id| id.get()) => {
-            with_app(|app| app.tray.add());
+            with_app_or_defer(message, |app| app.tray.add());
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
@@ -418,6 +452,7 @@ impl App {
         let process = focus::process_path(foreground);
         if let Some(path) = &process
             && !focus::is_shell_surface(foreground)
+            && !app_name(path).eq_ignore_ascii_case("explorer.exe")
         {
             self.last_app = Some(path.clone());
         }
