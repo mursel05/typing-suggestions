@@ -53,7 +53,7 @@ While you type along the ghost text (the new suggestion is the tail of the one o
 
 Caret lookups run on their own thread because Chromium answers MSAA/UIA calls slowly (100+ ms) while it is handling input. Requests are coalesced, so a slow app delays the ghost text by one lookup at most and never builds a backlog or blocks keystroke handling.
 
-A layered, click-through, no-activate, topmost popup. Text is drawn white-on-black into a 32-bit DIB with grayscale antialiasing, and the luminance becomes per-pixel alpha tinted with the configured color, so the ghost text has no background box. Font size follows caret height.
+A layered, click-through, no-activate, topmost popup. Text is drawn white-on-black into a 32-bit DIB with grayscale antialiasing, and the luminance becomes per-pixel alpha tinted with the configured color, so the ghost text has no background box. Font size follows caret height. The first glyph starts 1 px right of the caret's left edge, where the app would draw the next character, so there is no gap between the typed text and the ghost text.
 
 ## Latency
 

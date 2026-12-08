@@ -23,6 +23,7 @@ use super::caret::CaretRect;
 
 const CLASS_NAME: PCWSTR = w!("TypingSuggestionsOverlay");
 const PADDING: i32 = 2;
+const CARET_GAP: i32 = 1;
 const MIN_FONT_PX: i32 = 9;
 const MAX_FONT_PX: i32 = 96;
 
@@ -207,7 +208,7 @@ impl Overlay {
                 .draw(memory, &units, width, height, extent.cy)
                 .and_then(|bitmap| {
                     let destination = POINT {
-                        x: caret.right + 1,
+                        x: caret.left + CARET_GAP - PADDING,
                         y: caret.top + (caret.height() - height) / 2,
                     };
                     let size = SIZE {
