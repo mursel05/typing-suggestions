@@ -8,7 +8,7 @@ use crate::model::{BOS, Model, Successors, WordId};
 use crate::tokenize::split_context;
 
 const MAX_COMPLETION_SCAN: usize = 4096;
-const PERSONAL_WEIGHT_HALF_POINT: f64 = 5000.0;
+const DICTIONARY_PRIOR_WEIGHT: f64 = 20_000.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PredictorConfig {
@@ -185,13 +185,13 @@ impl Predictor {
     }
 
     fn unigram(&self, key: &str, id: Option<WordId>) -> f64 {
-        let personal = id.map_or(0.0, |id| self.model.unigram_probability(id));
         let Some(lexicon) = self.lexicon else {
-            return personal;
+            return id.map_or(0.0, |id| self.model.unigram_probability(id));
         };
+        let count = id.map_or(0.0, |id| f64::from(self.model.count(id)));
         let observed = self.model.total() as f64;
-        let personal_weight = observed / (observed + PERSONAL_WEIGHT_HALF_POINT);
-        personal_weight * personal + (1.0 - personal_weight) * lexicon.probability(key)
+        (count + DICTIONARY_PRIOR_WEIGHT * lexicon.probability(key))
+            / (observed + DICTIONARY_PRIOR_WEIGHT)
     }
 
     fn score(&self, ids: ContextIds, key: &str, id: Option<WordId>) -> f64 {
@@ -467,6 +467,19 @@ mod tests {
         assert_eq!(
             suggest(&predictor, "the sch").as_deref().map(first_word),
             Some("edule")
+        );
+    }
+
+    #[test]
+    fn a_few_personal_sightings_do_not_override_common_words() {
+        let mut predictor = with_dictionary();
+        predictor.learn("tomography scan. tomography report. tomography results");
+        predictor.learn(&"filler words here ".repeat(600));
+        assert_eq!(
+            suggest(&predictor, "see you tomo")
+                .as_deref()
+                .map(first_word),
+            Some("rrow")
         );
     }
 
