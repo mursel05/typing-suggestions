@@ -150,10 +150,19 @@ impl Config {
     }
 
     pub fn is_blocked(&self, executable: &str) -> bool {
-        let name = executable.rsplit(['\\', '/']).next().unwrap_or(executable);
+        let name = app_name(executable);
         self.blocked_apps
             .iter()
             .any(|blocked| blocked.eq_ignore_ascii_case(name))
+    }
+
+    pub fn set_blocked(&mut self, executable: &str, blocked: bool) {
+        let name = app_name(executable);
+        self.blocked_apps
+            .retain(|existing| !existing.eq_ignore_ascii_case(name));
+        if blocked {
+            self.blocked_apps.push(name.to_ascii_lowercase());
+        }
     }
 
     pub fn predictor_config(&self) -> PredictorConfig {
@@ -168,6 +177,10 @@ impl Config {
     }
 }
 
+pub fn app_name(executable: &str) -> &str {
+    executable.rsplit(['\\', '/']).next().unwrap_or(executable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +191,24 @@ mod tests {
         assert!(config.is_blocked(r"C:\Program Files\KeePass\KeePass.exe"));
         assert!(config.is_blocked("CODE.EXE"));
         assert!(!config.is_blocked("notepad.exe"));
+    }
+
+    #[test]
+    fn set_blocked_adds_and_removes_by_file_name() {
+        let mut config = Config::default();
+        config.set_blocked(r"C:\Windows\Notepad.EXE", true);
+        assert!(config.is_blocked("notepad.exe"));
+        config.set_blocked(r"C:\Windows\Notepad.EXE", true);
+        let count = config
+            .blocked_apps
+            .iter()
+            .filter(|app| app.eq_ignore_ascii_case("notepad.exe"))
+            .count();
+        assert_eq!(count, 1);
+        config.set_blocked("NOTEPAD.exe", false);
+        assert!(!config.is_blocked("notepad.exe"));
+        config.set_blocked("code.exe", false);
+        assert!(!config.is_blocked("code.exe"));
     }
 
     #[test]

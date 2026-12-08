@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 use engine::predictor::Predictor;
-use engine::{AppPaths, Config, Input, Session};
+use engine::{AppPaths, Config, Input, Session, app_name};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -54,6 +54,7 @@ struct App {
     displayed: Option<String>,
     caret_worker: CaretWorker,
     no_caret_apps: HashSet<String>,
+    last_app: Option<String>,
 }
 
 pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::Result<HWND> {
@@ -123,6 +124,7 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
         displayed: None,
         caret_worker: CaretWorker::spawn(hwnd)?,
         no_caret_apps: HashSet::new(),
+        last_app: None,
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     shared().set_controller(hwnd);
@@ -209,7 +211,17 @@ unsafe extern "system" fn controller_proc(
             let event = lparam.0 as u32;
             if event == WM_RBUTTONUP || event == WM_LBUTTONDBLCLK {
                 let paused = shared().paused.load(Ordering::Relaxed);
-                if let Some(command) = tray::show_menu(hwnd, paused) {
+                let app = with_app(|app| {
+                    app.last_app
+                        .as_deref()
+                        .map(|path| (app_name(path).to_owned(), app.config.is_blocked(path)))
+                })
+                .flatten();
+                let toggle = app.as_ref().map(|(name, blocked)| tray::AppToggle {
+                    name,
+                    blocked: *blocked,
+                });
+                if let Some(command) = tray::show_menu(hwnd, paused, toggle) {
                     with_app(|app| app.run_command(command));
                 }
             }
@@ -362,6 +374,11 @@ impl App {
     fn on_focus_changed(&mut self) {
         let foreground = unsafe { GetForegroundWindow() };
         let process = focus::process_path(foreground);
+        if let Some(path) = &process
+            && !focus::is_shell_surface(foreground)
+        {
+            self.last_app = Some(path.clone());
+        }
         let blocked = !self.config.enabled
             || process
                 .as_deref()
@@ -421,6 +438,22 @@ impl App {
                 self.session.handle(Input::Reset);
                 self.hide();
                 self.tray.set_paused(paused);
+            }
+            MenuCommand::ToggleApp => {
+                let Some(path) = self.last_app.clone() else {
+                    return;
+                };
+                let blocked = !self.config.is_blocked(&path);
+                self.config.set_blocked(&path, blocked);
+                match self.config.save(&self.paths.config) {
+                    Ok(()) => log::info!(
+                        "suggestions {} in {}",
+                        if blocked { "disabled" } else { "enabled" },
+                        app_name(&path)
+                    ),
+                    Err(error) => log::error!("failed to save settings: {error}"),
+                }
+                self.on_focus_changed();
             }
             MenuCommand::OpenConfig => {
                 let path = HSTRING::from(self.paths.config.as_os_str());

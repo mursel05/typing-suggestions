@@ -7,10 +7,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, IDI_APPLICATION, LoadIconW,
-    MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR};
 
 use super::shared::WM_APP_TRAY;
 
@@ -19,14 +19,16 @@ const ICON_ID: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuCommand {
     TogglePause,
+    ToggleApp,
     OpenConfig,
     ReloadConfig,
     Exit,
 }
 
 impl MenuCommand {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::TogglePause,
+        Self::ToggleApp,
         Self::OpenConfig,
         Self::ReloadConfig,
         Self::Exit,
@@ -99,21 +101,55 @@ impl Tray {
     }
 }
 
-pub fn show_menu(hwnd: HWND, paused: bool) -> Option<MenuCommand> {
-    let pause_label = if paused { w!("Resume") } else { w!("Pause") };
-    let items: [(MenuCommand, PCWSTR); 4] = [
-        (MenuCommand::TogglePause, pause_label),
-        (MenuCommand::OpenConfig, w!("Open settings")),
-        (MenuCommand::ReloadConfig, w!("Reload settings")),
-        (MenuCommand::Exit, w!("Exit")),
+pub struct AppToggle<'a> {
+    pub name: &'a str,
+    pub blocked: bool,
+}
+
+pub fn show_menu(hwnd: HWND, paused: bool, app: Option<AppToggle>) -> Option<MenuCommand> {
+    let pause_label = HSTRING::from(if paused { "Resume" } else { "Pause" });
+    let app_label = HSTRING::from(match &app {
+        Some(AppToggle {
+            name,
+            blocked: true,
+        }) => format!("Enable in {name}"),
+        Some(AppToggle {
+            name,
+            blocked: false,
+        }) => format!("Disable in {name}"),
+        None => "Disable in current app".to_owned(),
+    });
+    let items = [
+        (MenuCommand::TogglePause, pause_label, MF_STRING),
+        (
+            MenuCommand::ToggleApp,
+            app_label,
+            if app.is_some() {
+                MF_STRING
+            } else {
+                MF_STRING | MF_GRAYED
+            },
+        ),
+        (
+            MenuCommand::OpenConfig,
+            HSTRING::from("Open settings"),
+            MF_STRING,
+        ),
+        (
+            MenuCommand::ReloadConfig,
+            HSTRING::from("Reload settings"),
+            MF_STRING,
+        ),
+        (MenuCommand::Exit, HSTRING::from("Exit"), MF_STRING),
     ];
+    let last = items.len() - 1;
     unsafe {
         let menu = CreatePopupMenu().ok()?;
-        for (index, (command, label)) in items.into_iter().enumerate() {
-            if index == items.len() - 1 {
+        for (index, (command, label, flags)) in items.iter().enumerate() {
+            if index == last {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             }
-            let _ = AppendMenuW(menu, MF_STRING, command.id(), label);
+            let _ = AppendMenuW(menu, *flags, command.id(), label);
         }
         let mut cursor = POINT::default();
         let _ = GetCursorPos(&mut cursor);

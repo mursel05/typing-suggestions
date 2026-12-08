@@ -44,6 +44,28 @@ pub fn process_path(window: HWND) -> Option<String> {
     Some(String::from_utf16_lossy(&buffer[..length as usize]))
 }
 
+const SHELL_SURFACE_CLASSES: &[&str] = &[
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "NotifyIconOverflowWindow",
+    "TopLevelWindowForOverflowXamlIsland",
+    "Windows.UI.Core.CoreWindow",
+    "Progman",
+    "WorkerW",
+];
+
+pub fn is_shell_surface(window: HWND) -> bool {
+    let mut class = [0u16; 128];
+    let length = unsafe { GetClassNameW(window, &mut class) };
+    if length <= 0 {
+        return true;
+    }
+    let name = String::from_utf16_lossy(&class[..length as usize]);
+    SHELL_SURFACE_CLASSES
+        .iter()
+        .any(|shell| shell.eq_ignore_ascii_case(&name))
+}
+
 pub fn is_win32_password_edit(window: HWND) -> bool {
     let mut class = [0u16; 64];
     let length = unsafe { GetClassNameW(window, &mut class) };
