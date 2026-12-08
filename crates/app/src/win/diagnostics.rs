@@ -21,6 +21,37 @@ static HOOK_STATS: HookStats = HookStats {
     max_delivery_ms: AtomicU64::new(0),
 };
 
+#[derive(Clone, Copy)]
+pub enum Outcome {
+    Shown,
+    NoPrediction,
+    NoCaret,
+}
+
+static SHOWN: AtomicU64 = AtomicU64::new(0);
+static NO_PREDICTION: AtomicU64 = AtomicU64::new(0);
+static NO_CARET: AtomicU64 = AtomicU64::new(0);
+
+pub fn record_outcome(outcome: Outcome) {
+    let counter = match outcome {
+        Outcome::Shown => &SHOWN,
+        Outcome::NoPrediction => &NO_PREDICTION,
+        Outcome::NoCaret => &NO_CARET,
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
+fn log_outcome_report() {
+    let shown = SHOWN.swap(0, Ordering::Relaxed);
+    let no_prediction = NO_PREDICTION.swap(0, Ordering::Relaxed);
+    let no_caret = NO_CARET.swap(0, Ordering::Relaxed);
+    if shown + no_prediction + no_caret > 0 {
+        log::info!(
+            "suggestions: {shown} shown, {no_prediction} with no confident prediction, {no_caret} with no caret position"
+        );
+    }
+}
+
 pub fn record_hook(callback: Duration, delivery_ms: u64) {
     let callback_us = u64::try_from(callback.as_micros()).unwrap_or(u64::MAX);
     let stats = &HOOK_STATS;
@@ -40,6 +71,7 @@ pub fn record_hook(callback: Duration, delivery_ms: u64) {
 }
 
 pub fn log_hook_report() {
+    log_outcome_report();
     let stats = &HOOK_STATS;
     let callbacks = stats.callbacks.swap(0, Ordering::Relaxed);
     if callbacks == 0 {

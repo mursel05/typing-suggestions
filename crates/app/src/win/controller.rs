@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 use engine::predictor::Predictor;
@@ -52,6 +53,7 @@ struct App {
     pending_seq: u64,
     displayed: Option<String>,
     caret_worker: CaretWorker,
+    no_caret_apps: HashSet<String>,
 }
 
 pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::Result<HWND> {
@@ -120,6 +122,7 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
         pending_seq: 0,
         displayed: None,
         caret_worker: CaretWorker::spawn(hwnd)?,
+        no_caret_apps: HashSet::new(),
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     shared().set_controller(hwnd);
@@ -275,6 +278,7 @@ impl App {
             context_caret = diagnostics::timed("text context read", || self.seed_context());
         }
         let Some(text) = self.session.suggestion().map(str::to_owned) else {
+            diagnostics::record_outcome(diagnostics::Outcome::NoPrediction);
             self.hide();
             return;
         };
@@ -305,7 +309,12 @@ impl App {
 
     fn show_at(&mut self, text: &str, caret: Option<caret::CaretRect>) {
         let Some(caret) = caret else {
-            log::debug!("no caret position available for the focused control");
+            diagnostics::record_outcome(diagnostics::Outcome::NoCaret);
+            if let Some(path) = focus::process_path(unsafe { GetForegroundWindow() })
+                && self.no_caret_apps.insert(path.clone())
+            {
+                log::info!("no caret position available in {path}");
+            }
             self.hide();
             return;
         };
@@ -314,6 +323,7 @@ impl App {
             return;
         }
         if self.overlay.show(text, caret) {
+            diagnostics::record_outcome(diagnostics::Outcome::Shown);
             self.displayed = Some(text.to_owned());
             state.mark_visible(self.pending_seq);
         } else {

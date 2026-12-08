@@ -33,7 +33,7 @@ pub fn tokenize(text: &str) -> Vec<Token<'_>> {
         if let Some(word_start) = start.take() {
             tokens.push(Token::Word(&text[word_start..index]));
         }
-        if is_sentence_end(c) && matches!(tokens.last(), Some(Token::Word(_))) {
+        if is_sentence_end(c) && tokens.last() != Some(&Token::Boundary) {
             tokens.push(Token::Boundary);
         }
     }

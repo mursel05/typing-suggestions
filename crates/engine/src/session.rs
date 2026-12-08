@@ -50,6 +50,10 @@ impl Session {
         let mut injected = None;
         match input {
             Input::Char(c) => {
+                let completes_word = !is_word_char(c) && self.buffer.ends_with(is_word_char);
+                if completes_word {
+                    self.learn_pending();
+                }
                 self.buffer.push(c);
                 self.dismissed = false;
                 self.trim_buffer();
@@ -189,6 +193,14 @@ impl Session {
         self.learn_segment(learnable, seed_len);
         self.seed_len = 0;
         self.dismissed = false;
+    }
+
+    fn learn_pending(&mut self) {
+        let text = std::mem::take(&mut self.buffer);
+        let settled = self.seed_len.min(text.len());
+        self.learn_segment(&text, settled);
+        self.seed_len = text.len();
+        self.buffer = text;
     }
 
     fn learn_segment(&mut self, text: &str, seed_len: usize) {
@@ -334,6 +346,31 @@ mod tests {
     }
 
     #[test]
+    fn words_are_learned_as_soon_as_they_are_typed() {
+        let mut session = session_with(&[]);
+        type_text(&mut session, "quantum quantum quantum qu");
+        assert_eq!(seen(&session, "quantum"), 3);
+        assert_eq!(session.suggestion(), Some("antum"));
+        session.handle(Input::Enter);
+        assert_eq!(seen(&session, "quantum"), 3);
+        assert_eq!(seen(&session, "qu"), 1);
+    }
+
+    #[test]
+    fn immediate_learning_keeps_bigram_context() {
+        let mut session = session_with(&[]);
+        type_text(&mut session, "good morning team. good ");
+        session.handle(Input::Enter);
+        let model = session.predictor().model();
+        let good = model.id("good").unwrap();
+        let morning = model.id("morning").unwrap();
+        let team = model.id("team").unwrap();
+        assert_eq!(model.count(good), 2);
+        assert_eq!(model.bigram(good).unwrap().count(morning), 1);
+        assert_eq!(model.bigram(team).map_or(0, |next| next.count(good)), 0);
+    }
+
+    #[test]
     fn reset_skips_trailing_partial_word() {
         let mut session = session_with(&[]);
         type_text(&mut session, "complete partia");
@@ -346,7 +383,7 @@ mod tests {
     #[test]
     fn suspended_session_ignores_input_and_never_learns() {
         let mut session = session_with(&[]);
-        type_text(&mut session, "secret ");
+        type_text(&mut session, "secret");
         session.set_suspended(true);
         assert_eq!(session.buffer(), "");
         type_text(&mut session, "hunter2 password");
