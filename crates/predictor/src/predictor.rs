@@ -13,6 +13,7 @@ const MAX_COMPLETION_SCAN: usize = 4096;
 const DICTIONARY_PRIOR_WEIGHT: f64 = 20_000.0;
 const SHORT_PREFIX_CHARS: usize = 3;
 const MIN_PREFIX_CHARS: usize = 2;
+const ALTERNATIVE_MIN_SHARE: f64 = 0.02;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PredictorConfig {
@@ -62,6 +63,19 @@ pub enum PersistError {
 struct ContextIds {
     first: Option<WordId>,
     second: Option<WordId>,
+}
+
+#[derive(Debug)]
+struct RankedCompletion {
+    key: String,
+    id: Option<WordId>,
+    score: f64,
+}
+
+#[derive(Debug, Default)]
+struct Ranking {
+    ranked: Vec<RankedCompletion>,
+    total: f64,
 }
 
 #[derive(Debug, Default)]
@@ -239,6 +253,65 @@ impl Predictor {
         }
     }
 
+    fn rank_completions(
+        &self,
+        prefix: &str,
+        ids: ContextIds,
+        previous: Option<&str>,
+        mix: &LanguageMix,
+    ) -> Ranking {
+        let prefix_chars = prefix.chars().count();
+        if prefix_chars < MIN_PREFIX_CHARS {
+            return Ranking::default();
+        }
+        let mut candidates: HashSet<String> = HashSet::new();
+        let successors = [self.trigram(ids), self.bigram(ids)];
+        for successor in successors.into_iter().flatten() {
+            candidates.extend(
+                successor
+                    .ids()
+                    .map(|id| self.model.key(id))
+                    .filter(|key| key.starts_with(prefix))
+                    .map(str::to_owned),
+            );
+        }
+        candidates.extend(
+            self.model
+                .completions(prefix)
+                .take(MAX_COMPLETION_SCAN)
+                .map(|id| self.model.key(id).to_owned()),
+        );
+        candidates.extend(
+            self.dictionary
+                .completions(prefix, MAX_COMPLETION_SCAN)
+                .map(str::to_owned),
+        );
+        if let Some(previous) = previous {
+            candidates.extend(
+                self.dictionary
+                    .followers(previous)
+                    .filter(|key| key.starts_with(prefix))
+                    .map(str::to_owned),
+            );
+        }
+
+        let mut total = 0.0;
+        let mut ranked: Vec<RankedCompletion> = Vec::new();
+        for key in candidates {
+            let id = self.model.id(&key);
+            let score = self.score(ids, &key, id, previous, mix);
+            total += score;
+            let long_enough = key.chars().count() >= prefix_chars + self.config.min_suffix_chars;
+            let known = id.is_some_and(|id| self.model.count(id) >= self.config.min_word_count)
+                || self.dictionary.contains(&key);
+            if long_enough && known {
+                ranked.push(RankedCompletion { key, id, score });
+            }
+        }
+        ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.key.cmp(&b.key)));
+        Ranking { ranked, total }
+    }
+
     fn complete_word(
         &self,
         partial: &str,
@@ -248,55 +321,8 @@ impl Predictor {
     ) -> Option<(Option<WordId>, String)> {
         let prefix = fold_case(partial);
         let prefix_chars = prefix.chars().count();
-        if prefix_chars < MIN_PREFIX_CHARS {
-            return None;
-        }
-        let mut candidates: HashSet<String> = HashSet::new();
-        let successors = [self.trigram(ids), self.bigram(ids)];
-        for successor in successors.into_iter().flatten() {
-            candidates.extend(
-                successor
-                    .ids()
-                    .map(|id| self.model.key(id))
-                    .filter(|key| key.starts_with(&prefix))
-                    .map(str::to_owned),
-            );
-        }
-        candidates.extend(
-            self.model
-                .completions(&prefix)
-                .take(MAX_COMPLETION_SCAN)
-                .map(|id| self.model.key(id).to_owned()),
-        );
-        candidates.extend(
-            self.dictionary
-                .completions(&prefix, MAX_COMPLETION_SCAN)
-                .map(str::to_owned),
-        );
-        if let Some(previous) = previous {
-            candidates.extend(
-                self.dictionary
-                    .followers(previous)
-                    .filter(|key| key.starts_with(&prefix))
-                    .map(str::to_owned),
-            );
-        }
-
-        let mut total = 0.0;
-        let mut best: Option<(&str, Option<WordId>, f64)> = None;
-        for key in &candidates {
-            let id = self.model.id(key);
-            let score = self.score(ids, key, id, previous, mix);
-            total += score;
-            let long_enough = key.chars().count() >= prefix_chars + self.config.min_suffix_chars;
-            let known = id.is_some_and(|id| self.model.count(id) >= self.config.min_word_count)
-                || self.dictionary.contains(key);
-            if long_enough && known && best.is_none_or(|(_, _, top)| score > top) {
-                best = Some((key, id, score));
-            }
-        }
-
-        let (key, id, score) = best?;
+        let Ranking { ranked, total } = self.rank_completions(&prefix, ids, previous, mix);
+        let best = ranked.first()?;
         let required = if prefix_chars <= SHORT_PREFIX_CHARS {
             self.config
                 .short_prefix_confidence
@@ -304,10 +330,32 @@ impl Predictor {
         } else {
             self.config.min_confidence
         };
-        if total <= 0.0 || score / total < required {
+        if total <= 0.0 || best.score / total < required {
             return None;
         }
-        Some((id, self.suffix(partial, &prefix, key, id)))
+        Some((best.id, self.suffix(partial, &prefix, &best.key, best.id)))
+    }
+
+    pub fn alternatives(&self, before_caret: &str, limit: usize) -> Vec<String> {
+        let context = split_context(before_caret);
+        if context.partial.is_empty() {
+            return Vec::new();
+        }
+        let ids = self.context_ids(&context.previous);
+        let previous = context.previous.last().map(|word| fold_case(word));
+        let mix = self.dictionary.mix(&context.previous);
+        let prefix = fold_case(context.partial);
+        let Ranking { ranked, total } =
+            self.rank_completions(&prefix, ids, previous.as_deref(), &mix);
+        if total <= 0.0 {
+            return Vec::new();
+        }
+        ranked
+            .into_iter()
+            .filter(|completion| completion.score / total >= ALTERNATIVE_MIN_SHARE)
+            .take(limit)
+            .map(|completion| self.suffix(context.partial, &prefix, &completion.key, completion.id))
+            .collect()
     }
 
     fn suffix(&self, partial: &str, prefix: &str, key: &str, id: Option<WordId>) -> String {
@@ -445,6 +493,20 @@ mod tests {
                 .map(first_word),
             Some("ing")
         );
+    }
+
+    #[test]
+    fn alternatives_rank_completions_best_first() {
+        let predictor = trained(&[
+            "report", "report", "report", "report", "repair", "repair", "replace", "replace",
+            "replace",
+        ]);
+        assert_eq!(
+            predictor.alternatives("the rep", 3),
+            vec!["ort".to_owned(), "lace".to_owned(), "air".to_owned()]
+        );
+        assert_eq!(predictor.alternatives("the rep", 1), vec!["ort".to_owned()]);
+        assert!(predictor.alternatives("the ", 3).is_empty());
     }
 
     #[test]

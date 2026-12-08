@@ -14,7 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VIRTUAL_KEY, VK_BACK,
     VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_INSERT, VK_LCONTROL,
     VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PACKET, VK_PRIOR, VK_RCONTROL,
-    VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
+    VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
@@ -31,7 +31,8 @@ use super::shared::shared;
 const TO_UNICODE_KEEP_KEYBOARD_STATE: u32 = 0x4;
 
 thread_local! {
-    static SWALLOW_TAB_UP: Cell<bool> = const { Cell::new(false) };
+    static SWALLOW_KEY_UP: Cell<Option<u16>> = const { Cell::new(None) };
+    static LAST_CYCLE_SEQ: Cell<u64> = const { Cell::new(0) };
     static PENDING_HIGH_SURROGATE: Cell<Option<u16>> = const { Cell::new(None) };
 }
 
@@ -163,7 +164,13 @@ fn handle_key(message: u32, info: &KBDLLHOOKSTRUCT) -> bool {
     let vk = VIRTUAL_KEY(info.vkCode as u16);
 
     if matches!(message, WM_KEYUP | WM_SYSKEYUP) {
-        return vk == VK_TAB && SWALLOW_TAB_UP.with(|swallow| swallow.replace(false));
+        return SWALLOW_KEY_UP.with(|swallow| {
+            let matches = swallow.get() == Some(vk.0);
+            if matches {
+                swallow.set(None);
+            }
+            matches
+        });
     }
     if !matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN) || state.paused.load(Ordering::Relaxed) {
         return false;
@@ -173,9 +180,19 @@ fn handle_key(message: u32, info: &KBDLLHOOKSTRUCT) -> bool {
     }
 
     let modifiers = Modifiers::read();
+    if vk == VK_SPACE && is_cycle_chord(modifiers) {
+        let cycling = LAST_CYCLE_SEQ.with(Cell::get) == state.current_seq();
+        if state.suggestion_is_live() || cycling {
+            SWALLOW_KEY_UP.with(|swallow| swallow.set(Some(vk.0)));
+            state.mark_hidden();
+            state.push(Input::Cycle);
+            LAST_CYCLE_SEQ.with(|last| last.set(state.current_seq()));
+            return true;
+        }
+    }
     if vk == VK_TAB {
         if !modifiers.any() && state.suggestion_is_live() {
-            SWALLOW_TAB_UP.with(|swallow| swallow.set(true));
+            SWALLOW_KEY_UP.with(|swallow| swallow.set(Some(vk.0)));
             state.mark_hidden();
             state.push(Input::Accept);
             return true;
@@ -197,6 +214,10 @@ fn handle_key(message: u32, info: &KBDLLHOOKSTRUCT) -> bool {
         }
     }
     false
+}
+
+fn is_cycle_chord(modifiers: Modifiers) -> bool {
+    modifiers.control && !modifiers.alt && !modifiers.shift && !modifiers.win
 }
 
 fn unicode_packet(unit: u16) -> Option<char> {

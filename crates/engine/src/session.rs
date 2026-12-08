@@ -3,6 +3,7 @@ use predictor::{Predictor, PredictorConfig, is_joiner};
 const MAX_BUFFER_BYTES: usize = 4096;
 const KEEP_BUFFER_BYTES: usize = 1024;
 const MAX_SEED_BYTES: usize = 1024;
+const MAX_ALTERNATIVES: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {
@@ -13,6 +14,7 @@ pub enum Input {
     Reset,
     Dismiss,
     Accept,
+    Cycle,
 }
 
 #[derive(Debug)]
@@ -20,6 +22,8 @@ pub struct Session {
     predictor: Predictor,
     buffer: String,
     suggestion: Option<String>,
+    alternatives: Vec<String>,
+    alternative_index: usize,
     dismissed: bool,
     suspended: bool,
     learning: bool,
@@ -34,6 +38,8 @@ impl Session {
             predictor,
             buffer: String::new(),
             suggestion: None,
+            alternatives: Vec::new(),
+            alternative_index: 0,
             dismissed: false,
             suspended: false,
             learning,
@@ -45,6 +51,10 @@ impl Session {
 
     pub fn handle(&mut self, input: Input) -> Option<String> {
         if self.suspended {
+            return None;
+        }
+        if input == Input::Cycle {
+            self.cycle();
             return None;
         }
         let mut injected = None;
@@ -76,6 +86,7 @@ impl Session {
                 self.needs_context = true;
             }
             Input::Dismiss => self.dismissed = true,
+            Input::Cycle => {}
             Input::Accept => {
                 if let Some(text) = self.suggestion.take() {
                     self.buffer.push_str(&text);
@@ -172,7 +183,34 @@ impl Session {
         pruned
     }
 
+    fn cycle(&mut self) {
+        if self.alternatives.is_empty() {
+            let current = self.suggestion.clone();
+            let mut alternatives: Vec<String> = current.iter().cloned().collect();
+            let current_word = current
+                .as_deref()
+                .map(|text| text.split(' ').next().unwrap_or(text));
+            alternatives.extend(
+                self.predictor
+                    .alternatives(&self.buffer, MAX_ALTERNATIVES)
+                    .into_iter()
+                    .filter(|alternative| Some(alternative.as_str()) != current_word),
+            );
+            alternatives.truncate(MAX_ALTERNATIVES);
+            if alternatives.len() < 2 {
+                return;
+            }
+            self.alternatives = alternatives;
+            self.alternative_index = 0;
+        }
+        self.alternative_index = (self.alternative_index + 1) % self.alternatives.len();
+        self.suggestion = Some(self.alternatives[self.alternative_index].clone());
+        self.dismissed = false;
+    }
+
     fn refresh(&mut self) {
+        self.alternatives.clear();
+        self.alternative_index = 0;
         self.suggestion = if self.dismissed {
             None
         } else {
@@ -287,6 +325,46 @@ mod tests {
         for c in text.chars() {
             session.handle(Input::Char(c));
         }
+    }
+
+    #[test]
+    fn cycle_walks_through_alternatives_and_accepts_the_shown_one() {
+        let mut session = session_with(&[
+            "report", "report", "report", "report", "report", "report", "repair", "repair",
+            "repair", "replace", "replace",
+        ]);
+        type_text(&mut session, "the rep");
+        assert_eq!(session.suggestion(), Some("ort"));
+        session.handle(Input::Cycle);
+        assert_eq!(session.suggestion(), Some("air"));
+        session.handle(Input::Cycle);
+        assert_eq!(session.suggestion(), Some("lace"));
+        session.handle(Input::Cycle);
+        assert_eq!(session.suggestion(), Some("ort"));
+        session.handle(Input::Cycle);
+        assert_eq!(session.handle(Input::Accept).as_deref(), Some("air"));
+        assert!(session.buffer().ends_with("repair"));
+    }
+
+    #[test]
+    fn typing_after_cycling_starts_from_the_best_suggestion_again() {
+        let mut session = session_with(&[
+            "report", "report", "report", "report", "report", "report", "repair", "repair",
+            "repair",
+        ]);
+        type_text(&mut session, "the re");
+        session.handle(Input::Cycle);
+        session.handle(Input::Char('p'));
+        assert_eq!(session.suggestion(), Some("ort"));
+    }
+
+    #[test]
+    fn cycle_without_alternatives_keeps_the_suggestion() {
+        let mut session = session_with(&["report", "report", "report"]);
+        type_text(&mut session, "the rep");
+        assert_eq!(session.suggestion(), Some("ort"));
+        session.handle(Input::Cycle);
+        assert_eq!(session.suggestion(), Some("ort"));
     }
 
     #[test]
