@@ -180,6 +180,12 @@ fn handle_key(message: u32, info: &KBDLLHOOKSTRUCT) -> bool {
     }
 
     let modifiers = Modifiers::read();
+    if vk == VK_ESCAPE && is_forget_chord(modifiers) && state.suggestion_is_live() {
+        SWALLOW_KEY_UP.with(|swallow| swallow.set(Some(vk.0)));
+        state.mark_hidden();
+        state.push(Input::Forget);
+        return true;
+    }
     if vk == VK_SPACE && is_cycle_chord(modifiers) {
         let cycling = LAST_CYCLE_SEQ.with(Cell::get) == state.current_seq();
         if state.suggestion_is_live() || cycling {
@@ -214,6 +220,10 @@ fn handle_key(message: u32, info: &KBDLLHOOKSTRUCT) -> bool {
         }
     }
     false
+}
+
+fn is_forget_chord(modifiers: Modifiers) -> bool {
+    modifiers.shift && !modifiers.control && !modifiers.alt && !modifiers.win
 }
 
 fn is_cycle_chord(modifiers: Modifiers) -> bool {

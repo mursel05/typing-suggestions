@@ -34,6 +34,7 @@ pub struct PredictorConfig {
     pub base_dictionary: bool,
     pub languages: Vec<Language>,
     pub typo_correction: bool,
+    pub never_suggest: Vec<String>,
 }
 
 impl Default for PredictorConfig {
@@ -50,6 +51,7 @@ impl Default for PredictorConfig {
             base_dictionary: false,
             languages: vec![Language::English],
             typo_correction: true,
+            never_suggest: Vec::new(),
         }
     }
 }
@@ -102,6 +104,16 @@ pub struct Predictor {
     model: Model,
     config: PredictorConfig,
     dictionary: BaseDictionary,
+    suppressed: HashSet<String>,
+}
+
+fn suppressed_for(config: &PredictorConfig) -> HashSet<String> {
+    config
+        .never_suggest
+        .iter()
+        .map(|word| fold_case(word.trim()))
+        .filter(|word| !word.is_empty())
+        .collect()
 }
 
 fn dictionary_for(config: &PredictorConfig) -> BaseDictionary {
@@ -117,6 +129,7 @@ impl Predictor {
         Self {
             model: Model::new(),
             dictionary: dictionary_for(&config),
+            suppressed: suppressed_for(&config),
             config,
         }
     }
@@ -125,6 +138,7 @@ impl Predictor {
         Self {
             model,
             dictionary: dictionary_for(&config),
+            suppressed: suppressed_for(&config),
             config,
         }
     }
@@ -135,11 +149,23 @@ impl Predictor {
 
     pub fn set_config(&mut self, config: PredictorConfig) {
         self.dictionary = dictionary_for(&config);
+        self.suppressed = suppressed_for(&config);
         self.config = config;
     }
 
     pub fn learn(&mut self, text: &str) {
         self.model.learn(text);
+    }
+
+    pub fn forget(&mut self, word: &str) -> bool {
+        let key = fold_case(word);
+        let removed = self.model.forget(&key);
+        self.suppressed.insert(key);
+        removed
+    }
+
+    pub fn reset(&mut self) {
+        self.model = Model::new();
     }
 
     pub fn learn_after(&mut self, context: &str, text: &str) {
@@ -258,7 +284,7 @@ impl Predictor {
                     continue;
                 }
                 let id = self.model.id(&key);
-                if !self.is_known(&key, id) {
+                if self.suppressed.contains(&key) || !self.is_known(&key, id) {
                     continue;
                 }
                 let score = weight * self.score(ids, &key, id, previous, mix);
@@ -408,6 +434,9 @@ impl Predictor {
         let mut total = 0.0;
         let mut ranked: Vec<RankedCompletion> = Vec::new();
         for key in candidates {
+            if self.suppressed.contains(&key) {
+                continue;
+            }
             let id = self.model.id(&key);
             let score = self.score(ids, &key, id, previous, mix);
             total += score;
@@ -491,7 +520,11 @@ impl Predictor {
         let min_count = self.config.next_word_min_count;
 
         pool.ids()
-            .filter(|&id| id != BOS && pool.count(id) >= min_count)
+            .filter(|&id| {
+                id != BOS
+                    && pool.count(id) >= min_count
+                    && !self.suppressed.contains(self.model.key(id))
+            })
             .map(|id| {
                 let probability = match trigram {
                     Some(trigram) => 0.7 * trigram.probability(id) + 0.3 * bigram.probability(id),
@@ -690,6 +723,30 @@ mod tests {
             ..PredictorConfig::default()
         });
         assert_eq!(predictor.suggest("the meetign"), None);
+    }
+
+    #[test]
+    fn forgotten_and_never_suggest_words_are_not_suggested() {
+        let mut predictor = trained(&["development is fun"; 4]);
+        assert_eq!(
+            suggest(&predictor, "dev").as_deref().map(first_word),
+            Some("elopment")
+        );
+        assert!(predictor.forget("Development"));
+        assert_eq!(suggest(&predictor, "dev"), None);
+        predictor.learn("development again");
+        predictor.learn("development again");
+        assert_eq!(suggest(&predictor, "dev"), None);
+
+        let predictor = Predictor::new(PredictorConfig {
+            base_dictionary: true,
+            never_suggest: vec!["Information".to_owned()],
+            ..PredictorConfig::default()
+        });
+        assert_ne!(
+            predictor.suggest("Thanks for the informat").map(|s| s.text),
+            Some("ion".to_owned())
+        );
     }
 
     #[test]

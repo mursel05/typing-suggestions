@@ -100,6 +100,7 @@ pub struct Config {
     pub base_dictionary: bool,
     pub languages: Vec<Language>,
     pub typo_correction: bool,
+    pub never_suggest: Vec<String>,
     pub blocked_apps: Vec<String>,
     pub max_phrase_words: usize,
     pub min_confidence: f64,
@@ -118,6 +119,7 @@ impl Default for Config {
             base_dictionary: true,
             languages: vec![Language::English, Language::Azerbaijani],
             typo_correction: true,
+            never_suggest: Vec::new(),
             blocked_apps: DEFAULT_BLOCKED_APPS
                 .iter()
                 .map(|&app| app.to_owned())
@@ -169,6 +171,20 @@ impl Config {
         }
     }
 
+    pub fn add_never_suggest(&mut self, word: &str) -> bool {
+        let word = word.trim().to_lowercase();
+        if word.is_empty()
+            || self
+                .never_suggest
+                .iter()
+                .any(|existing| existing.to_lowercase() == word)
+        {
+            return false;
+        }
+        self.never_suggest.push(word);
+        true
+    }
+
     pub fn predictor_config(&self) -> PredictorConfig {
         PredictorConfig {
             max_phrase_words: self.max_phrase_words,
@@ -178,6 +194,7 @@ impl Config {
             base_dictionary: self.base_dictionary,
             languages: self.languages.clone(),
             typo_correction: self.typo_correction,
+            never_suggest: self.never_suggest.clone(),
             ..PredictorConfig::default()
         }
     }

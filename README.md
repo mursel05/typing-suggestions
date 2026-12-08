@@ -1,6 +1,6 @@
 # Typing Suggestions
 
-Copilot-style inline word and phrase suggestions in every Windows app. Type, see gray ghost text after the caret, press **Tab** to accept, **Ctrl+Space** to see the next of up to 3 candidates, or **Esc** to dismiss. Fully offline: a personal n-gram model learns from what you type and never leaves your machine.
+Copilot-style inline word and phrase suggestions in every Windows app. Type, see gray ghost text after the caret, press **Tab** to accept, **Ctrl+Space** to see the next of up to 3 candidates, **Esc** to dismiss, or **Shift+Esc** to forget the suggested word for good. Fully offline: a personal n-gram model learns from what you type and never leaves your machine.
 
 ## Install
 
@@ -15,7 +15,7 @@ cargo build --release
 .\target\release\typing-suggestions.exe
 ```
 
-The app runs in the tray. Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, start with Windows, edit settings, reload settings or exit.
+The app runs in the tray. Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, start with Windows, export or reset what it has learned, edit settings, reload settings or exit.
 
 To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). CI builds, tests and attaches the zip to a draft release that you publish from GitHub.
 
@@ -38,6 +38,7 @@ Common English and Azerbaijani words complete out of the box from built-in 30k-w
 | `learn` | `true` | Update the model from typing |
 | `base_dictionary` | `true` | Complete common words before the model has learned them |
 | `typo_correction` | `true` | Offer the corrected word (shown as `→ word`) when what you typed matches no known word; Tab replaces it |
+| `never_suggest` | `[]` | Words never to suggest (Shift+Esc adds to this) |
 | `languages` | `["en", "az"]` | Base dictionaries to use |
 | `blocked_apps` | password managers, terminals, IDEs, RDP | Executables where it stays off |
 | `max_phrase_words` | `3` | Extra words appended after a completion |

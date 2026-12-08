@@ -15,6 +15,7 @@ pub enum Input {
     Dismiss,
     Accept,
     Cycle,
+    Forget,
 }
 
 #[derive(Debug)]
@@ -25,6 +26,7 @@ pub struct Session {
     erase: usize,
     alternatives: Vec<String>,
     alternative_index: usize,
+    forgotten: Vec<String>,
     dismissed: bool,
     suspended: bool,
     learning: bool,
@@ -42,6 +44,7 @@ impl Session {
             erase: 0,
             alternatives: Vec::new(),
             alternative_index: 0,
+            forgotten: Vec::new(),
             dismissed: false,
             suspended: false,
             learning,
@@ -55,9 +58,16 @@ impl Session {
         if self.suspended {
             return None;
         }
-        if input == Input::Cycle {
-            self.cycle();
-            return None;
+        match input {
+            Input::Cycle => {
+                self.cycle();
+                return None;
+            }
+            Input::Forget => {
+                self.forget_suggestion();
+                return None;
+            }
+            _ => {}
         }
         let mut injected = None;
         match input {
@@ -88,7 +98,7 @@ impl Session {
                 self.needs_context = true;
             }
             Input::Dismiss => self.dismissed = true,
-            Input::Cycle => {}
+            Input::Cycle | Input::Forget => {}
             Input::Accept => {
                 if let Some(text) = self.suggestion.take() {
                     let erase = std::mem::take(&mut self.erase);
@@ -192,6 +202,40 @@ impl Session {
         let pruned = self.predictor.prune_if_larger_than(max_ngram_entries);
         self.dirty |= pruned;
         pruned
+    }
+
+    pub fn take_forgotten(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.forgotten)
+    }
+
+    pub fn reset_model(&mut self) {
+        self.predictor.reset();
+        self.buffer.clear();
+        self.seed_len = 0;
+        self.needs_context = true;
+        self.dirty = true;
+        self.refresh();
+    }
+
+    fn forget_suggestion(&mut self) {
+        let Some(text) = self.suggestion.as_deref() else {
+            return;
+        };
+        let first = text.split(' ').next().unwrap_or(text);
+        let word = if self.erase > 0 {
+            first.to_owned()
+        } else {
+            let partial = &self.buffer[without_trailing_partial(&self.buffer).len()..];
+            format!("{partial}{first}")
+        };
+        if word.trim().is_empty() {
+            return;
+        }
+        self.predictor.forget(&word);
+        self.forgotten.push(word);
+        self.dirty = true;
+        self.dismissed = true;
+        self.refresh();
     }
 
     fn cycle(&mut self) {
@@ -400,6 +444,30 @@ mod tests {
         );
         assert_eq!(session.buffer(), "the meeting");
         assert!(!session.is_correction());
+    }
+
+    #[test]
+    fn forget_drops_the_suggested_word_and_reports_it() {
+        let mut session = session_with(&["development"; 4]);
+        type_text(&mut session, "my dev");
+        assert_eq!(session.suggestion(), Some("elopment"));
+        session.handle(Input::Forget);
+        assert_eq!(session.suggestion(), None);
+        assert_eq!(session.take_forgotten(), vec!["development".to_owned()]);
+        assert!(session.take_forgotten().is_empty());
+        assert_eq!(seen(&session, "development"), 0);
+        session.handle(Input::Char('e'));
+        assert_eq!(session.suggestion(), None);
+        assert!(session.take_dirty());
+    }
+
+    #[test]
+    fn reset_model_forgets_everything() {
+        let mut session = session_with(&["development"; 4]);
+        session.reset_model();
+        assert_eq!(seen(&session, "development"), 0);
+        type_text(&mut session, "dev");
+        assert_eq!(session.suggestion(), None);
     }
 
     #[test]

@@ -48,6 +48,12 @@ impl Successors {
             .fold(0u32, |total, count| total.saturating_add(*count));
     }
 
+    fn remove(&mut self, id: WordId) {
+        if let Some(count) = self.next.remove(&id) {
+            self.total = self.total.saturating_sub(count);
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.next.is_empty()
     }
@@ -252,6 +258,38 @@ impl Model {
         self.trigrams.retain(|_, successors| !successors.is_empty());
     }
 
+    pub fn forget(&mut self, word: &str) -> bool {
+        let Some(id) = self.id(word) else {
+            return false;
+        };
+        let entry = &mut self.words[id as usize];
+        let had_data = entry.count > 0;
+        self.total = self.total.saturating_sub(u64::from(entry.count));
+        entry.count = 0;
+        entry.forms.clear();
+        self.bigrams.remove(&id);
+        self.trigrams
+            .retain(|&(first, second), _| first != id && second != id);
+        for successors in self.bigrams.values_mut().chain(self.trigrams.values_mut()) {
+            successors.remove(id);
+        }
+        self.bigrams.retain(|_, successors| !successors.is_empty());
+        self.trigrams.retain(|_, successors| !successors.is_empty());
+        had_data
+    }
+
+    pub fn words_by_count(&self) -> Vec<(&str, u32)> {
+        let mut words: Vec<(&str, u32)> = self
+            .words
+            .iter()
+            .skip(1)
+            .filter(|word| word.count > 0)
+            .map(|word| (word.display(), word.count))
+            .collect();
+        words.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        words
+    }
+
     pub fn to_bytes(&self) -> Result<Vec<u8>, postcard::Error> {
         postcard::to_stdvec(self)
     }
@@ -361,6 +399,30 @@ mod tests {
         model.learn_after("Done.", " Next one");
         let next = model.id("next").unwrap();
         assert_eq!(model.trigram(BOS, BOS).unwrap().count(next), 1);
+    }
+
+    #[test]
+    fn forget_removes_a_word_and_its_ngrams() {
+        let mut model = Model::new();
+        model.learn("see you soon. see you later. secret plan here");
+        assert!(model.forget("Secret"));
+        let secret = model.id("secret").unwrap();
+        let plan = model.id("plan").unwrap();
+        assert_eq!(model.count(secret), 0);
+        assert!(model.bigram(secret).is_none());
+        assert_eq!(model.trigram(BOS, BOS).unwrap().count(secret), 0);
+        assert_eq!(model.bigram(BOS).unwrap().count(secret), 0);
+        assert!(model.trigram(secret, plan).is_none());
+        assert_eq!(model.total(), 8);
+        assert!(!model.forget("secret"));
+        assert!(!model.forget("unknown"));
+        assert!(
+            model
+                .words_by_count()
+                .iter()
+                .all(|(word, _)| *word != "secret")
+        );
+        assert_eq!(model.words_by_count()[0], ("see", 2));
     }
 
     #[test]

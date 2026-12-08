@@ -15,11 +15,11 @@ Ordered by priority. Each item ships on its own and is tested on Windows before 
 - **Azerbaijani base dictionary**: 30k words from LocalDoc/azerbaijani_words_frequency (MIT), mixed with English by the language of recent words. On sample Azerbaijani messages 20% of positions show a suggestion and 58% of those are right; English accuracy is unchanged (66% vs 67%). Azerbaijani word pairs are a follow-up.
 - **More than one candidate**: Ctrl+Space cycles through up to 3 word completions while ghost text is showing (swallowed only then, so the app's own Ctrl+Space still works otherwise); Tab accepts the one shown.
 - **Typo correction**: when the typed prefix (4+ letters) matches no known word, one edit (swap, missing, extra or wrong letter) is tried and a clear winner is shown as `→ word`; Tab erases the typed word and types the fix. Capitalized words mid-sentence are left alone (likely names), and corrected words can be at most 3 letters longer than what was typed. No false corrections on the sample texts.
+- **Forget, reset, export**: Shift+Esc on visible ghost text removes that word and its word pairs from the model and adds it to `never_suggest`; tray "Export learned words" writes a word/count list and opens it in Explorer; "Reset learned words..." asks first and keeps a backup of the model.
 - **Release builds**: pushing a `v*` tag that matches the workspace version builds, tests and attaches a zip (exe, README, data credits, SHA-256) to a draft GitHub Release.
 
 ## Next
 
-7. **Forget and reset.** Shortcut to forget the suggested word, tray actions to reset or export the model.
 8. **Encrypt the model at rest** with Windows DPAPI, since it reflects what you type.
 9. **Sentence-aware casing.** Capitalize suggestions at sentence start.
 

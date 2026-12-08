@@ -10,10 +10,10 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND,
-    GetForegroundWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DESTROY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSW, WS_OVERLAPPED,
+    GetForegroundWindow, IDYES, KillTimer, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND,
+    MB_YESNO, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SW_SHOWNORMAL, SetTimer, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -150,6 +150,26 @@ pub fn shutdown() {
     });
 }
 
+fn confirm_reset(hwnd: HWND) -> bool {
+    let answer = unsafe {
+        MessageBoxW(
+            Some(hwnd),
+            w!(
+                "Forget everything Typing Suggestions has learned from your typing? A backup of the current model is kept next to it."
+            ),
+            w!("Typing Suggestions"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        )
+    };
+    answer == IDYES
+}
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|cell| {
         let mut guard = cell.try_borrow_mut().ok()?;
@@ -228,7 +248,9 @@ unsafe extern "system" fn controller_proc(
                     app: toggle,
                     autostart: autostart::is_enabled(),
                 };
-                if let Some(command) = tray::show_menu(hwnd, state) {
+                if let Some(command) = tray::show_menu(hwnd, state)
+                    && (command != MenuCommand::ResetModel || confirm_reset(hwnd))
+                {
                     with_app(|app| app.run_command(command));
                 }
             }
@@ -260,6 +282,7 @@ impl App {
                 injection = Some(accepted);
             }
         }
+        self.remember_forgotten();
         match self.continued_display() {
             Some((consumed, next)) if injection.is_none() => {
                 if self.overlay.advance(&consumed, &next) {
@@ -435,6 +458,73 @@ impl App {
         }
     }
 
+    fn remember_forgotten(&mut self) {
+        let forgotten = self.session.take_forgotten();
+        if forgotten.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for word in &forgotten {
+            changed |= self.config.add_never_suggest(word);
+        }
+        log::info!("forgot {} word(s) on request", forgotten.len());
+        if changed && let Err(error) = self.config.save(&self.paths.config) {
+            log::error!("failed to save settings: {error}");
+        }
+        self.persist();
+    }
+
+    fn export_words(&self) {
+        let stamp = unix_seconds();
+        let Some(folder) = self.paths.model.parent() else {
+            return;
+        };
+        let path = folder.join(format!("learned-words-{stamp}.txt"));
+        let text: String = self
+            .session
+            .predictor()
+            .model()
+            .words_by_count()
+            .into_iter()
+            .map(|(word, count)| format!("{word}\t{count}\n"))
+            .collect();
+        match std::fs::write(&path, text) {
+            Ok(()) => {
+                log::info!("exported learned words to {}", path.display());
+                let arguments = HSTRING::from(format!("/select,\"{}\"", path.display()));
+                unsafe {
+                    ShellExecuteW(
+                        None,
+                        w!("open"),
+                        w!("explorer.exe"),
+                        &arguments,
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    );
+                }
+            }
+            Err(error) => log::error!("failed to export learned words: {error}"),
+        }
+    }
+
+    fn reset_model(&mut self) {
+        if self.paths.model.exists() {
+            let backup = self
+                .paths
+                .model
+                .with_file_name(format!("model.before-reset-{}.bin", unix_seconds()));
+            if let Err(error) = std::fs::copy(&self.paths.model, &backup) {
+                log::error!("reset cancelled, backup failed: {error}");
+                return;
+            }
+            log::info!("model backed up to {}", backup.display());
+        }
+        self.session.reset_model();
+        self.hide();
+        self.persist();
+        log::info!("learned words reset");
+    }
+
     fn persist(&mut self) {
         self.session
             .prune_if_larger_than(self.config.max_model_ngrams);
@@ -483,6 +573,8 @@ impl App {
                     Err(error) => log::error!("failed to change start with Windows: {error}"),
                 }
             }
+            MenuCommand::ExportWords => self.export_words(),
+            MenuCommand::ResetModel => self.reset_model(),
             MenuCommand::OpenConfig => {
                 let path = HSTRING::from(self.paths.config.as_os_str());
                 unsafe {

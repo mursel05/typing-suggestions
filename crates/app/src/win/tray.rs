@@ -21,16 +21,20 @@ pub enum MenuCommand {
     TogglePause,
     ToggleApp,
     ToggleAutostart,
+    ExportWords,
+    ResetModel,
     OpenConfig,
     ReloadConfig,
     Exit,
 }
 
 impl MenuCommand {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::TogglePause,
         Self::ToggleApp,
         Self::ToggleAutostart,
+        Self::ExportWords,
+        Self::ResetModel,
         Self::OpenConfig,
         Self::ReloadConfig,
         Self::Exit,
@@ -151,6 +155,16 @@ pub fn show_menu(hwnd: HWND, state: MenuState) -> Option<MenuCommand> {
             } else {
                 MF_STRING
             },
+        ),
+        (
+            MenuCommand::ExportWords,
+            HSTRING::from("Export learned words"),
+            MF_STRING,
+        ),
+        (
+            MenuCommand::ResetModel,
+            HSTRING::from("Reset learned words..."),
+            MF_STRING,
         ),
         (
             MenuCommand::OpenConfig,
