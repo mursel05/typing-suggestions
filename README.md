@@ -34,6 +34,7 @@ Common English words complete out of the box from a built-in 30k-word dictionary
 | `blocked_apps` | password managers, terminals, IDEs, RDP | Executables where it stays off |
 | `max_phrase_words` | `3` | Extra words appended after a completion |
 | `min_confidence` | `0.25` | How sure the model must be before showing a completion |
+| `short_prefix_confidence` | `0.45` | Stricter bar when only 2-3 letters are typed (nothing is suggested after 1 letter) |
 | `min_word_count` | `2` | Times a word must be seen before it is suggested |
 | `max_model_ngrams` | `2000000` | Rare n-grams are pruned above this size |
 | `overlay.font_family` / `color` / `opacity` / `font_scale` | `Segoe UI`, `#8c8c8c`, `230`, `0.8` | Ghost text look |

@@ -9,12 +9,15 @@ use crate::tokenize::split_context;
 
 const MAX_COMPLETION_SCAN: usize = 4096;
 const DICTIONARY_PRIOR_WEIGHT: f64 = 20_000.0;
+const SHORT_PREFIX_CHARS: usize = 3;
+const MIN_PREFIX_CHARS: usize = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PredictorConfig {
     pub min_suffix_chars: usize,
     pub min_word_count: u32,
     pub min_confidence: f64,
+    pub short_prefix_confidence: f64,
     pub next_word_min_probability: f64,
     pub phrase_min_probability: f64,
     pub next_word_min_count: u32,
@@ -28,6 +31,7 @@ impl Default for PredictorConfig {
             min_suffix_chars: 2,
             min_word_count: 2,
             min_confidence: 0.25,
+            short_prefix_confidence: 0.45,
             next_word_min_probability: 0.4,
             phrase_min_probability: 0.55,
             next_word_min_count: 3,
@@ -221,6 +225,9 @@ impl Predictor {
     ) -> Option<(Option<WordId>, String)> {
         let prefix = partial.to_lowercase();
         let prefix_chars = prefix.chars().count();
+        if prefix_chars < MIN_PREFIX_CHARS {
+            return None;
+        }
         let mut candidates: HashSet<String> = HashSet::new();
         let successors = [self.trigram(ids), self.bigram(ids)];
         for successor in successors.into_iter().flatten() {
@@ -270,7 +277,14 @@ impl Predictor {
         }
 
         let (key, id, score) = best?;
-        if total <= 0.0 || score / total < self.config.min_confidence {
+        let required = if prefix_chars <= SHORT_PREFIX_CHARS {
+            self.config
+                .short_prefix_confidence
+                .max(self.config.min_confidence)
+        } else {
+            self.config.min_confidence
+        };
+        if total <= 0.0 || score / total < required {
             return None;
         }
         Some((id, self.suffix(partial, &prefix, key, id)))

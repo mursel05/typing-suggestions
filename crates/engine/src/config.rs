@@ -101,6 +101,7 @@ pub struct Config {
     pub blocked_apps: Vec<String>,
     pub max_phrase_words: usize,
     pub min_confidence: f64,
+    pub short_prefix_confidence: f64,
     pub min_word_count: u32,
     pub max_model_ngrams: usize,
     pub overlay: OverlayConfig,
@@ -119,6 +120,7 @@ impl Default for Config {
                 .collect(),
             max_phrase_words: predictor.max_phrase_words,
             min_confidence: predictor.min_confidence,
+            short_prefix_confidence: predictor.short_prefix_confidence,
             min_word_count: predictor.min_word_count,
             max_model_ngrams: 2_000_000,
             overlay: OverlayConfig::default(),
@@ -158,6 +160,7 @@ impl Config {
         PredictorConfig {
             max_phrase_words: self.max_phrase_words,
             min_confidence: self.min_confidence,
+            short_prefix_confidence: self.short_prefix_confidence,
             min_word_count: self.min_word_count,
             base_dictionary: self.base_dictionary,
             ..PredictorConfig::default()

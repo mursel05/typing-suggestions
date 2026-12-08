@@ -8,7 +8,8 @@ Ordered by priority. Each item ships on its own and is tested on Windows before 
 - **Phase 2**: real text before the caret via UI Automation, so suggestions work after clicking into existing text; UIA caret fallback.
 - **Smoothness**: no key delay (measured ~3 ms median with and without the app), caret lookup on its own thread, ghost text slides with typing, no flicker.
 - **Learn words immediately** instead of only on Enter, click or app switch.
-- **English base dictionary** (30k words): common words complete from day one, blended with the personal model; personal words win as you type more.
+- **English base dictionary** (30k words) and word pairs from Tatoeba: common words complete from day one, using the previous word; personal words win as you type more.
+- **Stricter short prefixes**: nothing after 1 letter, a higher bar after 2-3 letters (on sample emails: 67% of shown suggestions right, up from 55%).
 
 ## Now
 
