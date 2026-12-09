@@ -21,10 +21,11 @@ To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matc
 
 ## Teach it your vocabulary
 
-Common English and Azerbaijani words complete out of the box from built-in 30k-word dictionaries, and a small built-in neural next-word model (like a phone keyboard's) ranks English words by the whole sentence so far; the language of the words you just typed decides which list weighs more. Your own words and phrases are learned as you type and take priority. To bootstrap it from your own writing (notes, exported emails, docs):
+Common English and Azerbaijani words complete out of the box from built-in 30k-word dictionaries, and a small built-in neural next-word model (like a phone keyboard's) ranks English words by the whole sentence so far; the language of the words you just typed decides which list weighs more. Your own words and phrases are learned as you type and take priority. To bootstrap it from your own writing (notes, exported emails, docs), or to drop learned words you don't want (exit the app from the tray first):
 
 ```powershell
 .\target\release\typing-suggestions.exe train notes.txt emails.txt
+.\target\release\typing-suggestions.exe forget teh wrongword
 .\target\release\typing-suggestions.exe stats
 ```
 

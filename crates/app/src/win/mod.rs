@@ -51,9 +51,15 @@ pub fn main() -> anyhow::Result<()> {
             attach_console();
             stats(&paths)
         }
+        Some("forget") => {
+            attach_console();
+            forget(&paths, args.collect())
+        }
         Some(other) => {
             attach_console();
-            anyhow::bail!("unknown command `{other}`; expected `train <files...>` or `stats`")
+            anyhow::bail!(
+                "unknown command `{other}`; expected `train <files...>`, `forget <words...>` or `stats`"
+            )
         }
     }
 }
@@ -179,6 +185,35 @@ fn train(paths: &AppPaths, files: Vec<PathBuf>) -> anyhow::Result<()> {
         let bytes = fs::read(file).with_context(|| format!("failed to read {}", file.display()))?;
         predictor.learn(&String::from_utf8_lossy(&bytes));
         println!("learned {}", file.display());
+    }
+    predictor.save(&paths.model, &sealer(&config))?;
+    println!(
+        "model saved to {} ({} words)",
+        paths.model.display(),
+        predictor.model().vocabulary_size()
+    );
+    Ok(())
+}
+
+fn forget(paths: &AppPaths, words: Vec<String>) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !words.is_empty(),
+        "usage: typing-suggestions forget <word> [word...]"
+    );
+    let _instance =
+        unsafe { CreateMutexW(None, true, w!("Local\\TypingSuggestions.SingleInstance"))? };
+    anyhow::ensure!(
+        unsafe { GetLastError() } != ERROR_ALREADY_EXISTS,
+        "typing-suggestions is running; exit it from the tray first so it does not overwrite the model"
+    );
+    let config = Config::load_or_create(&paths.config)?;
+    let mut predictor = load_predictor(paths, &config)?;
+    for word in &words {
+        if predictor.forget(word) {
+            println!("forgot {word}");
+        } else {
+            println!("not learned: {word}");
+        }
     }
     predictor.save(&paths.model, &sealer(&config))?;
     println!(
