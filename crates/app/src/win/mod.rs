@@ -8,6 +8,7 @@ mod focus;
 mod inject;
 mod keyboard;
 mod overlay;
+mod settings;
 mod shared;
 mod tray;
 

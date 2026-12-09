@@ -2,8 +2,9 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
+use engine::predictor::Language;
 use engine::predictor::Predictor;
-use engine::{AppPaths, Config, Input, Session, app_name};
+use engine::{AppPaths, Config, Input, Session, Stats, app_name};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -24,12 +25,14 @@ use super::diagnostics;
 use super::focus::{self, Automation};
 use super::inject;
 use super::overlay::Overlay;
+use super::settings::{self, SettingsAction, SettingsValues};
 use super::shared::{WM_APP_CARET, WM_APP_INPUT, WM_APP_TRAY, shared};
 use super::tray::{self, MenuCommand, Tray};
 
 const CLASS_NAME: PCWSTR = w!("TypingSuggestionsController");
 const WM_APP_FOCUS: u32 = WM_APP + 3;
 const WM_APP_MENU: u32 = WM_APP + 5;
+const WM_APP_SETTINGS: u32 = WM_APP + 6;
 const TIMER_REFRESH: usize = 1;
 const TIMER_SAVE: usize = 2;
 const TIMER_STATS: usize = 3;
@@ -59,6 +62,7 @@ struct App {
     caret_worker: CaretWorker,
     no_caret_apps: HashSet<String>,
     last_app: Option<String>,
+    stats: Stats,
 }
 
 pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::Result<HWND> {
@@ -115,6 +119,7 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
 
     let mut session = Session::new(predictor, config.learn);
     session.set_predictor_config(config.predictor_config());
+    let stats = Stats::load(&paths.stats);
     let app = App {
         hwnd,
         overlay: Overlay::create(&config.overlay)?,
@@ -129,6 +134,7 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
         caret_worker: CaretWorker::spawn(hwnd)?,
         no_caret_apps: HashSet::new(),
         last_app: None,
+        stats,
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     shared().set_controller(hwnd);
@@ -241,6 +247,10 @@ unsafe extern "system" fn controller_proc(
             });
             LRESULT(0)
         }
+        WM_APP_SETTINGS => {
+            with_app_or_defer(message, App::on_settings);
+            LRESULT(0)
+        }
         WM_APP_CARET => {
             with_app_or_defer(message, App::on_caret);
             LRESULT(0)
@@ -253,7 +263,10 @@ unsafe extern "system" fn controller_proc(
                 TIMER_SAVE => {
                     with_app(|app| diagnostics::timed("model save", || app.persist()));
                 }
-                TIMER_STATS => diagnostics::log_hook_report(),
+                TIMER_STATS => {
+                    diagnostics::log_hook_report();
+                    with_app(|app| settings::update_stats(&app.stats_text()));
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -326,6 +339,9 @@ impl App {
                 }
             }
             _ => self.hide(),
+        }
+        if let Some(accepted) = &injection {
+            self.stats.record_accepted(&accepted.text, accepted.erase);
         }
         if let Some(accepted) = injection
             && !inject::send_replacement(accepted.erase, &accepted.text)
@@ -410,8 +426,12 @@ impl App {
         if state.current_seq() != self.pending_seq {
             return;
         }
+        let is_new = self.displayed.as_deref() != Some(text);
         if self.overlay.show(text, caret) {
             diagnostics::record_outcome(diagnostics::Outcome::Shown);
+            if is_new {
+                self.stats.record_shown();
+            }
             self.displayed = Some(text.to_owned());
             state.mark_visible(self.pending_seq);
         } else {
@@ -493,6 +513,94 @@ impl App {
         }
     }
 
+    fn settings_values(&self) -> SettingsValues {
+        SettingsValues {
+            enabled: self.config.enabled,
+            learn: self.config.learn,
+            base_dictionary: self.config.base_dictionary,
+            english: self.config.languages.contains(&Language::English),
+            azerbaijani: self.config.languages.contains(&Language::Azerbaijani),
+            typo_correction: self.config.typo_correction,
+            encrypt_model: self.config.encrypt_model,
+            autostart: autostart::is_enabled(),
+        }
+    }
+
+    fn stats_text(&self) -> String {
+        let rate = self
+            .stats
+            .acceptance_rate()
+            .map_or_else(String::new, |rate| format!(" ({:.0}%)", rate * 100.0));
+        format!(
+            "Suggestions shown: {}\r\nAccepted with Tab: {}{rate}\r\nCharacters saved: {}\r\nWords learned: {}",
+            self.stats.shown,
+            self.stats.accepted,
+            self.stats.characters_saved,
+            self.session.predictor().model().words_by_count().len(),
+        )
+    }
+
+    fn open_settings(&mut self) {
+        if let Err(error) = settings::open(
+            self.hwnd,
+            WM_APP_SETTINGS,
+            self.settings_values(),
+            &self.stats_text(),
+        ) {
+            log::error!("failed to open settings: {error}");
+        }
+    }
+
+    fn on_settings(&mut self) {
+        for action in settings::take_actions() {
+            match action {
+                SettingsAction::EditConfigFile => self.run_command(MenuCommand::EditConfigFile),
+                SettingsAction::Save(values) => self.apply_settings(values),
+            }
+        }
+    }
+
+    fn apply_settings(&mut self, values: SettingsValues) {
+        let mut languages = Vec::new();
+        if values.english {
+            languages.push(Language::English);
+        }
+        if values.azerbaijani {
+            languages.push(Language::Azerbaijani);
+        }
+        self.config.enabled = values.enabled;
+        self.config.learn = values.learn;
+        self.config.base_dictionary = values.base_dictionary && !languages.is_empty();
+        if !languages.is_empty() {
+            self.config.languages = languages;
+        }
+        self.config.typo_correction = values.typo_correction;
+        let encryption_changed = self.config.encrypt_model != values.encrypt_model;
+        self.config.encrypt_model = values.encrypt_model;
+        if let Err(error) = self.config.save(&self.paths.config) {
+            log::error!("failed to save settings: {error}");
+        }
+        if values.autostart != autostart::is_enabled()
+            && let Err(error) = autostart::set_enabled(values.autostart)
+        {
+            log::error!("failed to change start with Windows: {error}");
+        }
+        self.session.set_learning(self.config.learn);
+        self.session
+            .set_predictor_config(self.config.predictor_config());
+        if encryption_changed
+            && let Err(error) = self
+                .session
+                .predictor()
+                .save(&self.paths.model, &super::sealer(&self.config))
+        {
+            log::error!("failed to rewrite model: {error}");
+        }
+        self.on_focus_changed();
+        settings::update_stats(&self.stats_text());
+        log::info!("settings saved from the settings window");
+    }
+
     fn remember_forgotten(&mut self) {
         let forgotten = self.session.take_forgotten();
         if forgotten.is_empty() {
@@ -561,6 +669,9 @@ impl App {
     }
 
     fn persist(&mut self) {
+        if let Err(error) = self.stats.save_if_changed(&self.paths.stats) {
+            log::warn!("failed to save stats: {error}");
+        }
         self.session
             .prune_if_larger_than(self.config.max_model_ngrams);
         if !self.session.take_dirty() {
@@ -614,7 +725,8 @@ impl App {
             }
             MenuCommand::ExportWords => self.export_words(),
             MenuCommand::ResetModel => self.reset_model(),
-            MenuCommand::OpenConfig => {
+            MenuCommand::OpenConfig => self.open_settings(),
+            MenuCommand::EditConfigFile => {
                 let path = HSTRING::from(self.paths.config.as_os_str());
                 unsafe {
                     ShellExecuteW(

@@ -24,18 +24,20 @@ pub enum MenuCommand {
     ExportWords,
     ResetModel,
     OpenConfig,
+    EditConfigFile,
     ReloadConfig,
     Exit,
 }
 
 impl MenuCommand {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::TogglePause,
         Self::ToggleApp,
         Self::ToggleAutostart,
         Self::ExportWords,
         Self::ResetModel,
         Self::OpenConfig,
+        Self::EditConfigFile,
         Self::ReloadConfig,
         Self::Exit,
     ];
@@ -168,7 +170,7 @@ pub fn show_menu(hwnd: HWND, state: MenuState) -> Option<MenuCommand> {
         ),
         (
             MenuCommand::OpenConfig,
-            HSTRING::from("Open settings"),
+            HSTRING::from("Settings..."),
             MF_STRING,
         ),
         (

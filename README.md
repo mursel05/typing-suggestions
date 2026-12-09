@@ -15,7 +15,7 @@ cargo build --release
 .\target\release\typing-suggestions.exe
 ```
 
-The app runs in the tray. Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, start with Windows, export or reset what it has learned, edit settings, reload settings or exit.
+The app runs in the tray. Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, start with Windows, export or reset what it has learned, open settings (switches and usage stats), reload settings or exit.
 
 To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). CI builds, tests and attaches the zip to a draft release that you publish from GitHub.
 

@@ -13,6 +13,7 @@ pub struct AppPaths {
     pub config: PathBuf,
     pub model: PathBuf,
     pub log: PathBuf,
+    pub stats: PathBuf,
 }
 
 impl AppPaths {
@@ -27,6 +28,7 @@ impl AppPaths {
             config: config_dir.join("config.toml"),
             model: data_dir.join("model.bin"),
             log: data_dir.join("typing-suggestions.log"),
+            stats: data_dir.join("stats.toml"),
         })
     }
 }
