@@ -7,14 +7,16 @@ use engine::predictor::Predictor;
 use engine::{AppPaths, Config, Input, Session, Stats, app_name};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND,
-    GetForegroundWindow, IDYES, KillTimer, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND,
-    MB_YESNO, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SW_SHOWNORMAL, SetTimer, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DESTROY,
-    WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    GetForegroundWindow, GetWindowThreadProcessId, IDYES, KillTimer, MB_DEFBUTTON2, MB_ICONWARNING,
+    MB_SETFOREGROUND, MB_YESNO, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DESTROY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -156,6 +158,12 @@ pub fn shutdown() {
             }
         }
     });
+}
+
+fn is_own_window(window: HWND) -> bool {
+    let mut process_id = 0u32;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process_id)) };
+    process_id == unsafe { GetCurrentProcessId() }
 }
 
 fn confirm_reset(hwnd: HWND) -> bool {
@@ -328,6 +336,12 @@ impl App {
             if let Some(accepted) = self.session.handle(event) {
                 injection = Some(accepted);
             }
+            if event == Input::Cycle {
+                log::info!(
+                    "cycled to {:?}",
+                    self.session.suggestion().unwrap_or_default()
+                );
+            }
         }
         self.remember_forgotten();
         match self.continued_display() {
@@ -473,6 +487,7 @@ impl App {
         if let Some(path) = &process
             && !focus::is_shell_surface(foreground)
             && !app_name(path).eq_ignore_ascii_case("explorer.exe")
+            && !is_own_window(foreground)
         {
             self.last_app = Some(path.clone());
         }
