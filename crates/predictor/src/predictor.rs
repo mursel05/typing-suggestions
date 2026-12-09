@@ -13,7 +13,6 @@ const MAX_COMPLETION_SCAN: usize = 4096;
 const DICTIONARY_PRIOR_WEIGHT: f64 = 20_000.0;
 const SHORT_PREFIX_CHARS: usize = 3;
 const MIN_PREFIX_CHARS: usize = 2;
-const ALTERNATIVE_MIN_SHARE: f64 = 0.005;
 const TYPO_MIN_PREFIX_CHARS: usize = 4;
 const TYPO_SCAN_PER_VARIANT: usize = 256;
 const TYPO_MIN_SHARE: f64 = 0.5;
@@ -543,14 +542,9 @@ impl Predictor {
             .dictionary
             .mix(&recent_words(before_caret, CONTEXT_WORDS + 1));
         let prefix = fold_case(context.partial);
-        let Ranking { ranked, total } =
-            self.rank_completions(&prefix, ids, previous.as_deref(), &mix);
-        if total <= 0.0 {
-            return Vec::new();
-        }
+        let Ranking { ranked, .. } = self.rank_completions(&prefix, ids, previous.as_deref(), &mix);
         ranked
             .into_iter()
-            .filter(|completion| completion.score / total >= ALTERNATIVE_MIN_SHARE)
             .take(limit)
             .map(|completion| self.suffix(context.partial, &prefix, &completion.key, completion.id))
             .collect()
@@ -839,6 +833,17 @@ mod tests {
             predictor.suggest("done becuase").map(|s| s.text).as_deref(),
             Some("because")
         );
+    }
+
+    #[test]
+    fn alternatives_include_dictionary_words_after_a_learned_word_pair() {
+        let mut predictor = with_dictionary();
+        for _ in 0..5 {
+            predictor.learn("check the schedule");
+        }
+        let alternatives = predictor.alternatives("the sch", 3);
+        assert_eq!(alternatives.first().map(String::as_str), Some("edule"));
+        assert_eq!(alternatives.len(), 3);
     }
 
     #[test]
