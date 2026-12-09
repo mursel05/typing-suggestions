@@ -18,6 +18,7 @@ struct Queue {
 pub struct Shared {
     queue: Mutex<Queue>,
     visible_seq: AtomicU64,
+    offer_seq: AtomicU64,
     controller: AtomicIsize,
     pub paused: AtomicBool,
     pub suspended: AtomicBool,
@@ -32,6 +33,7 @@ pub fn shared() -> &'static Shared {
             seq: 1,
         }),
         visible_seq: AtomicU64::new(0),
+        offer_seq: AtomicU64::new(0),
         controller: AtomicIsize::new(0),
         paused: AtomicBool::new(false),
         suspended: AtomicBool::new(false),
@@ -77,6 +79,15 @@ impl Shared {
     pub fn suggestion_is_live(&self) -> bool {
         let visible = self.visible_seq.load(Ordering::Acquire);
         visible != 0 && visible == self.current_seq()
+    }
+
+    pub fn mark_offer(&self, seq: u64) {
+        self.offer_seq.store(seq, Ordering::Release);
+    }
+
+    pub fn offer_is_live(&self) -> bool {
+        let offer = self.offer_seq.load(Ordering::Acquire);
+        offer != 0 && offer == self.current_seq()
     }
 
     pub fn mark_visible(&self, seq: u64) {

@@ -1,6 +1,6 @@
 # Typing Suggestions
 
-Copilot-style inline word and phrase suggestions in every Windows app. Type, see gray ghost text after the caret, press **Tab** to accept, **Ctrl+Space** to see the next of up to 3 candidates, **Esc** to dismiss, or **Shift+Esc** to forget the suggested word for good. Fully offline: a personal n-gram model learns from what you type and never leaves your machine.
+Copilot-style inline word and phrase suggestions in every Windows app. Type, see gray ghost text after the caret, press **Tab** to accept, **Ctrl+Space** to see the next of up to 3 candidates (or to ask for one mid-word when none is shown), **Esc** to dismiss, or **Shift+Esc** to forget the suggested word for good. Fully offline: a personal n-gram model learns from what you type and never leaves your machine.
 
 ## Install
 

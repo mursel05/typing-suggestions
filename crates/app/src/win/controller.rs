@@ -389,6 +389,9 @@ impl App {
         let Some(text) = self.display_text() else {
             diagnostics::record_outcome(diagnostics::Outcome::NoPrediction);
             self.hide();
+            if self.session.can_offer_on_request() {
+                state.mark_offer(self.pending_seq);
+            }
             return;
         };
         match context_caret {

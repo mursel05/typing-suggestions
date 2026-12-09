@@ -204,6 +204,13 @@ impl Session {
         pruned
     }
 
+    pub fn can_offer_on_request(&self) -> bool {
+        self.suggestion.is_none()
+            && !self.suspended
+            && self.buffer.ends_with(char::is_alphanumeric)
+            && !self.predictor.alternatives(&self.buffer, 1).is_empty()
+    }
+
     pub fn take_forgotten(&mut self) -> Vec<String> {
         std::mem::take(&mut self.forgotten)
     }
@@ -255,11 +262,16 @@ impl Session {
                     .filter(|alternative| Some(alternative.as_str()) != current_word),
             );
             alternatives.truncate(MAX_ALTERNATIVES);
-            if alternatives.len() < 2 {
+            let needed = if current.is_some() { 2 } else { 1 };
+            if alternatives.len() < needed {
                 return;
             }
+            self.alternative_index = if current.is_some() {
+                0
+            } else {
+                alternatives.len() - 1
+            };
             self.alternatives = alternatives;
-            self.alternative_index = 0;
         }
         self.alternative_index = (self.alternative_index + 1) % self.alternatives.len();
         self.suggestion = Some(self.alternatives[self.alternative_index].clone());
@@ -417,6 +429,23 @@ mod tests {
         session.handle(Input::Cycle);
         session.handle(Input::Char('p'));
         assert_eq!(session.suggestion(), Some("ort"));
+    }
+
+    #[test]
+    fn cycle_without_a_suggestion_shows_the_best_candidate() {
+        let mut session =
+            session_with(&["report", "report", "repair", "repair", "replace", "replace"]);
+        type_text(&mut session, "the re");
+        assert_eq!(session.suggestion(), None);
+        assert!(session.can_offer_on_request());
+        session.handle(Input::Cycle);
+        assert_eq!(session.suggestion(), Some("pair"));
+        session.handle(Input::Cycle);
+        assert_eq!(session.suggestion(), Some("place"));
+        session.handle(Input::Cycle);
+        assert_eq!(session.suggestion(), Some("port"));
+        session.handle(Input::Cycle);
+        assert_eq!(session.suggestion(), Some("pair"));
     }
 
     #[test]
