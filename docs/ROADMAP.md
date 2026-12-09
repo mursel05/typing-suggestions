@@ -23,5 +23,5 @@ Ordered by priority. Each item ships on its own and is tested on Windows before 
 
 ## Next
 
-1. **Local LLM layer.** A small quantized model through llama.cpp (`llama-cpp-2` crate), run on a worker thread only after a short typing pause, cancelled on the next key, ranked against the n-gram suggestion. Off by default, opt-in download.
+1. **Tiny on-device next-word model** (the phone-keyboard approach, instead of an LLM). A small word-level LSTM, a few MB with int8 weights, trained on openly licensed English (Tatoeba) and Azerbaijani (Wikipedia) text, shipped inside the exe and run in pure Rust. Its next-word probabilities blend with the n-gram, dictionary and personal model; one step costs about a millisecond, so no key delay.
 2. **Installer and code signing** so SmartScreen doesn't warn.
