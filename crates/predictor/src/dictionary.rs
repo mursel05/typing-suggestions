@@ -25,6 +25,7 @@ impl Language {
 #[derive(Debug, Default, Clone)]
 pub struct BaseDictionary {
     lexicons: Vec<&'static Lexicon>,
+    languages: Vec<Option<Language>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,7 +33,11 @@ pub struct LanguageMix(Vec<f64>);
 
 impl BaseDictionary {
     pub fn new(lexicons: Vec<&'static Lexicon>) -> Self {
-        Self { lexicons }
+        let languages = vec![None; lexicons.len()];
+        Self {
+            lexicons,
+            languages,
+        }
     }
 
     pub fn for_languages(languages: &[Language]) -> Self {
@@ -42,7 +47,27 @@ impl BaseDictionary {
                 unique.push(language);
             }
         }
-        Self::new(unique.into_iter().map(Language::lexicon).collect())
+        Self {
+            lexicons: unique.iter().map(|language| language.lexicon()).collect(),
+            languages: unique.into_iter().map(Some).collect(),
+        }
+    }
+
+    pub fn weight(&self, mix: &LanguageMix, language: Language) -> f64 {
+        self.languages
+            .iter()
+            .zip(&mix.0)
+            .filter(|(candidate, _)| **candidate == Some(language))
+            .map(|(_, weight)| weight)
+            .sum()
+    }
+
+    pub fn conditional_in(&self, language: Language, previous: Option<&str>, key: &str) -> f64 {
+        self.languages
+            .iter()
+            .zip(&self.lexicons)
+            .find(|(candidate, _)| **candidate == Some(language))
+            .map_or(0.0, |(_, lexicon)| lexicon.conditional(previous, key))
     }
 
     pub fn is_empty(&self) -> bool {

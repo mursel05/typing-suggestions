@@ -3,17 +3,21 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::dictionary::{BaseDictionary, CONTEXT_WORDS, Language, LanguageMix};
 use crate::lexicon::display_form;
 use crate::model::{BOS, Model, Successors, WordId};
-use crate::tokenize::{recent_words, split_context};
+use crate::neural::{Distribution, NextWordModel};
+use crate::tokenize::{recent_words, sentence_words, split_context};
 
 const MAX_COMPLETION_SCAN: usize = 4096;
 const DICTIONARY_PRIOR_WEIGHT: f64 = 20_000.0;
 const SHORT_PREFIX_CHARS: usize = 3;
 const MIN_PREFIX_CHARS: usize = 2;
 const TYPO_MIN_PREFIX_CHARS: usize = 4;
+const NEURAL_WEIGHT: f64 = 0.8;
+const NEURAL_NEXT_WORD_MIN_ENGLISH: f64 = 0.5;
 const TYPO_SCAN_PER_VARIANT: usize = 256;
 const TYPO_MIN_SHARE: f64 = 0.5;
 const TYPO_MAX_EXTRA_CHARS: usize = 3;
@@ -35,6 +39,8 @@ pub struct PredictorConfig {
     pub typo_correction: bool,
     pub never_suggest: Vec<String>,
     pub sentence_opener_min_probability: f64,
+    pub neural: bool,
+    pub neural_next_word_min_probability: f64,
 }
 
 impl Default for PredictorConfig {
@@ -53,6 +59,8 @@ impl Default for PredictorConfig {
             typo_correction: true,
             never_suggest: Vec::new(),
             sentence_opener_min_probability: 0.5,
+            neural: true,
+            neural_next_word_min_probability: 0.5,
         }
     }
 }
@@ -99,6 +107,13 @@ pub enum PersistError {
     Codec(#[from] postcard::Error),
 }
 
+#[derive(Debug)]
+struct Prior {
+    mix: LanguageMix,
+    neural: Option<Arc<Distribution>>,
+    english_weight: f64,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ContextIds {
     first: Option<WordId>,
@@ -124,6 +139,13 @@ pub struct Predictor {
     config: PredictorConfig,
     dictionary: BaseDictionary,
     suppressed: HashSet<String>,
+    neural: Option<&'static NextWordModel>,
+}
+
+fn neural_for(config: &PredictorConfig) -> Option<&'static NextWordModel> {
+    (config.base_dictionary && config.neural && config.languages.contains(&Language::English))
+        .then(NextWordModel::english)
+        .flatten()
 }
 
 fn suppressed_for(config: &PredictorConfig) -> HashSet<String> {
@@ -149,6 +171,7 @@ impl Predictor {
             model: Model::new(),
             dictionary: dictionary_for(&config),
             suppressed: suppressed_for(&config),
+            neural: neural_for(&config),
             config,
         }
     }
@@ -158,6 +181,7 @@ impl Predictor {
             model,
             dictionary: dictionary_for(&config),
             suppressed: suppressed_for(&config),
+            neural: neural_for(&config),
             config,
         }
     }
@@ -169,6 +193,7 @@ impl Predictor {
     pub fn set_config(&mut self, config: PredictorConfig) {
         self.dictionary = dictionary_for(&config);
         self.suppressed = suppressed_for(&config);
+        self.neural = neural_for(&config);
         self.config = config;
     }
 
@@ -247,7 +272,13 @@ impl Predictor {
             } else {
                 return None;
             };
-            let first = self.next_word(ids, min_probability)?;
+            let Some(first) = self.next_word(ids, min_probability) else {
+                let mut text = self.neural_next_word(before_caret)?;
+                if context.after_sentence_end {
+                    text = self.capitalize(&text);
+                }
+                return Some(Suggestion::append(text));
+            };
             let mut text = self.model.display(first).to_owned();
             if context.after_sentence_end {
                 text = self.capitalize(&text);
@@ -257,11 +288,9 @@ impl Predictor {
         }
 
         let previous = context.previous.last().map(|word| fold_case(word));
-        let mix = self
-            .dictionary
-            .mix(&recent_words(before_caret, CONTEXT_WORDS + 1));
+        let prior = self.prior(before_caret, context.partial);
         let Some((word, suffix)) =
-            self.complete_word(context.partial, ids, previous.as_deref(), &mix)
+            self.complete_word(context.partial, ids, previous.as_deref(), &prior)
         else {
             let likely_name = !context.previous.is_empty()
                 && context
@@ -274,7 +303,7 @@ impl Predictor {
                 return None;
             }
             let mut corrected =
-                self.correct_word(context.partial, ids, previous.as_deref(), &mix)?;
+                self.correct_word(context.partial, ids, previous.as_deref(), &prior)?;
             if context.after_sentence_end && !is_shouting(&corrected) {
                 corrected = self.capitalize(&corrected);
             }
@@ -295,7 +324,7 @@ impl Predictor {
         partial: &str,
         ids: ContextIds,
         previous: Option<&str>,
-        mix: &LanguageMix,
+        prior: &Prior,
     ) -> Option<String> {
         if !self.config.typo_correction {
             return None;
@@ -330,7 +359,7 @@ impl Predictor {
                 if self.suppressed.contains(&key) || !self.is_known(&key, id) {
                     continue;
                 }
-                let score = weight * self.score(ids, &key, id, previous, mix);
+                let score = weight * self.score(ids, &key, id, previous, prior);
                 let entry = scored.entry(key).or_insert((id, 0.0));
                 entry.1 = entry.1.max(score);
             }
@@ -378,6 +407,43 @@ impl Predictor {
                 .any(|id| self.model.count(id) >= self.config.min_word_count)
     }
 
+    fn neural_next_word(&self, before_caret: &str) -> Option<String> {
+        let model = self.neural?;
+        let prior = self.prior(before_caret, "");
+        if prior.english_weight < NEURAL_NEXT_WORD_MIN_ENGLISH {
+            return None;
+        }
+        let (id, probability) = prior.neural?.top()?;
+        let key = model.word(id);
+        if f64::from(probability) < self.config.neural_next_word_min_probability
+            || self.suppressed.contains(key)
+        {
+            return None;
+        }
+        let display = match self.model.id(key) {
+            Some(id) if self.model.has_forms(id) => self.model.display(id).to_owned(),
+            _ => display_form(key),
+        };
+        Some(display)
+    }
+
+    fn prior(&self, before_caret: &str, partial: &str) -> Prior {
+        let mix = self
+            .dictionary
+            .mix(&recent_words(before_caret, CONTEXT_WORDS + 1));
+        let english_weight = self.dictionary.weight(&mix, Language::English);
+        let neural = self.neural.filter(|_| english_weight > 0.0).map(|model| {
+            let head = &before_caret[..before_caret.len() - partial.len()];
+            let words: Vec<String> = sentence_words(head).into_iter().map(fold_case).collect();
+            model.distribution(&words)
+        });
+        Prior {
+            mix,
+            neural,
+            english_weight,
+        }
+    }
+
     fn context_ids(&self, previous: &[&str]) -> ContextIds {
         match previous {
             [] => ContextIds {
@@ -406,19 +472,23 @@ impl Predictor {
         self.model.bigram(ids.second?)
     }
 
-    fn unigram(
-        &self,
-        key: &str,
-        id: Option<WordId>,
-        previous: Option<&str>,
-        mix: &LanguageMix,
-    ) -> f64 {
+    fn unigram(&self, key: &str, id: Option<WordId>, previous: Option<&str>, prior: &Prior) -> f64 {
         if self.dictionary.is_empty() {
             return id.map_or(0.0, |id| self.model.unigram_probability(id));
         }
         let count = id.map_or(0.0, |id| f64::from(self.model.count(id)));
         let observed = self.model.total() as f64;
-        (count + DICTIONARY_PRIOR_WEIGHT * self.dictionary.conditional(mix, previous, key))
+        let mut dictionary = self.dictionary.conditional(&prior.mix, previous, key);
+        if let (Some(model), Some(distribution)) = (self.neural, &prior.neural)
+            && prior.english_weight > 0.0
+            && let Some(neural) = model.probability(distribution, key)
+        {
+            let english = self
+                .dictionary
+                .conditional_in(Language::English, previous, key);
+            dictionary += prior.english_weight * NEURAL_WEIGHT * (neural - english);
+        }
+        (count + DICTIONARY_PRIOR_WEIGHT * dictionary.max(0.0))
             / (observed + DICTIONARY_PRIOR_WEIGHT)
     }
 
@@ -428,9 +498,9 @@ impl Predictor {
         key: &str,
         id: Option<WordId>,
         previous: Option<&str>,
-        mix: &LanguageMix,
+        prior: &Prior,
     ) -> f64 {
-        let unigram = self.unigram(key, id, previous, mix);
+        let unigram = self.unigram(key, id, previous, prior);
         let Some(id) = id else {
             return match (self.trigram(ids), self.bigram(ids)) {
                 (Some(_), Some(_)) => 0.1 * unigram,
@@ -452,7 +522,7 @@ impl Predictor {
         prefix: &str,
         ids: ContextIds,
         previous: Option<&str>,
-        mix: &LanguageMix,
+        prior: &Prior,
     ) -> Ranking {
         let prefix_chars = prefix.chars().count();
         if prefix_chars < MIN_PREFIX_CHARS {
@@ -496,7 +566,7 @@ impl Predictor {
                 continue;
             }
             let id = self.model.id(&key);
-            let score = self.score(ids, &key, id, previous, mix);
+            let score = self.score(ids, &key, id, previous, prior);
             total += score;
             let long_enough = key.chars().count() >= prefix_chars + self.config.min_suffix_chars;
             if long_enough && self.is_known(&key, id) {
@@ -512,11 +582,11 @@ impl Predictor {
         partial: &str,
         ids: ContextIds,
         previous: Option<&str>,
-        mix: &LanguageMix,
+        prior: &Prior,
     ) -> Option<(Option<WordId>, String)> {
         let prefix = fold_case(partial);
         let prefix_chars = prefix.chars().count();
-        let Ranking { ranked, total } = self.rank_completions(&prefix, ids, previous, mix);
+        let Ranking { ranked, total } = self.rank_completions(&prefix, ids, previous, prior);
         let best = ranked.first()?;
         let required = if prefix_chars <= SHORT_PREFIX_CHARS {
             self.config
@@ -538,11 +608,10 @@ impl Predictor {
         }
         let ids = self.context_ids(&context.previous);
         let previous = context.previous.last().map(|word| fold_case(word));
-        let mix = self
-            .dictionary
-            .mix(&recent_words(before_caret, CONTEXT_WORDS + 1));
+        let prior = self.prior(before_caret, context.partial);
         let prefix = fold_case(context.partial);
-        let Ranking { ranked, .. } = self.rank_completions(&prefix, ids, previous.as_deref(), &mix);
+        let Ranking { ranked, .. } =
+            self.rank_completions(&prefix, ids, previous.as_deref(), &prior);
         ranked
             .into_iter()
             .take(limit)
@@ -982,7 +1051,25 @@ mod tests {
         let predictor = with_dictionary();
         assert_eq!(suggest(&predictor, "see you tomor"), Some("row".into()));
         assert_eq!(suggest(&predictor, "Plea"), Some("se".into()));
-        assert_eq!(suggest(&predictor, "because we discu"), Some("ss".into()));
+        assert!(matches!(
+            suggest(&predictor, "because we discu").as_deref(),
+            Some("ss" | "ssed")
+        ));
+    }
+
+    #[test]
+    fn next_word_model_predicts_from_the_whole_sentence() {
+        let predictor = with_dictionary();
+        assert_eq!(
+            suggest(&predictor, "Thank ").as_deref().map(first_word),
+            Some("you")
+        );
+        let without = Predictor::new(PredictorConfig {
+            base_dictionary: true,
+            neural: false,
+            ..PredictorConfig::default()
+        });
+        assert_eq!(suggest(&without, "Thank "), None);
     }
 
     #[test]

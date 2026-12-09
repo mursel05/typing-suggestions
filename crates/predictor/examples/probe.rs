@@ -31,6 +31,7 @@ fn main() {
         ..PredictorConfig::default()
     });
     let (mut positions, mut shown, mut correct) = (0, 0, 0);
+    let (mut gaps, mut gap_shown, mut gap_correct) = (0, 0, 0);
     let texts = if std::env::args().any(|arg| arg == "--az-text") {
         AZ_TEXTS
     } else {
@@ -42,6 +43,30 @@ fn main() {
                 continue;
             }
             let before = &text[..index];
+            if before.ends_with(' ') {
+                gaps += 1;
+                let next: String = text[index..]
+                    .chars()
+                    .take_while(|c| c.is_alphabetic())
+                    .collect();
+                if let Some(suggestion) = predictor.suggest(before) {
+                    gap_shown += 1;
+                    let first = suggestion.text.split(' ').next().unwrap_or("");
+                    gap_correct += usize::from(first == next);
+                    if verbose && first != next {
+                        let tail: String = before
+                            .chars()
+                            .rev()
+                            .take(20)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect();
+                        println!("{tail:>20} => {}", suggestion.text);
+                    }
+                }
+                continue;
+            }
             if !before.ends_with(char::is_alphabetic) {
                 continue;
             }
@@ -74,5 +99,9 @@ fn main() {
         100.0 * shown as f64 / positions as f64,
         100.0 * correct as f64 / shown.max(1) as f64,
         100.0 * correct as f64 / positions as f64
+    );
+    println!(
+        "next word: positions {gaps}, shown {gap_shown}, correct {gap_correct} ({:.0}% of shown)",
+        100.0 * gap_correct as f64 / gap_shown.max(1) as f64
     );
 }

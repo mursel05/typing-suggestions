@@ -100,6 +100,7 @@ pub struct Config {
     pub base_dictionary: bool,
     pub languages: Vec<Language>,
     pub typo_correction: bool,
+    pub next_word_model: bool,
     pub never_suggest: Vec<String>,
     pub encrypt_model: bool,
     pub blocked_apps: Vec<String>,
@@ -120,6 +121,7 @@ impl Default for Config {
             base_dictionary: true,
             languages: vec![Language::English, Language::Azerbaijani],
             typo_correction: true,
+            next_word_model: true,
             never_suggest: Vec::new(),
             encrypt_model: true,
             blocked_apps: DEFAULT_BLOCKED_APPS
@@ -196,6 +198,7 @@ impl Config {
             base_dictionary: self.base_dictionary,
             languages: self.languages.clone(),
             typo_correction: self.typo_correction,
+            neural: self.next_word_model,
             never_suggest: self.never_suggest.clone(),
             ..PredictorConfig::default()
         }

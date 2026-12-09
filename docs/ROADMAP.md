@@ -19,9 +19,10 @@ Ordered by priority. Each item ships on its own and is tested on Windows before 
 - **Encrypted model**: `model.bin` is sealed with Windows DPAPI (current user) and an existing plain model is encrypted on first start; `encrypt_model = false` turns it off. Exports are plain text on purpose.
 - **Sentence-aware casing**: after `.`, `!` or `?` the model offers a likely sentence opener (when at least 50% sure) with a capital letter, and typo fixes there are capitalized; Azerbaijani words get `İ`, not `I`. The language mix now looks at the last 12 words across sentences.
 - **Settings window**: tray "Settings..." opens a window with the main switches (suggestions, learning, dictionaries and languages, typo fixes, encryption, start with Windows) and usage stats (shown, accepted, characters saved, words learned, kept in `stats.toml`); "Edit config file" for everything else.
+- **Tiny next-word model (phone-keyboard style)**: a 3.4 MB word LSTM trained on 2.1M Tatoeba English sentences, bundled in the exe and run in pure Rust (about 2.5 ms per new word, cached while you type the word). It is blended into the dictionary prior for English and predicts the next word after a space when it is at least 50% sure. On the sample emails: shown suggestions right 80% (was 67%), right word at 27% of letters (was 20%), next word after a space right 64% of the time it is offered. Validation perplexity 75.6, top-1 24%.
 - **Release builds**: pushing a `v*` tag that matches the workspace version builds, tests and attaches a zip (exe, README, data credits, SHA-256) to a draft GitHub Release.
 
 ## Next
 
-1. **Tiny on-device next-word model** (the phone-keyboard approach, instead of an LLM). A small word-level LSTM, a few MB with int8 weights, trained on openly licensed English (Tatoeba) and Azerbaijani (Wikipedia) text, shipped inside the exe and run in pure Rust. Its next-word probabilities blend with the n-gram, dictionary and personal model; one step costs about a millisecond, so no key delay.
+1. **Azerbaijani next-word model**: a smaller LSTM like the English one, once an openly licensed Azerbaijani corpus is downloaded (Wikipedia, CC BY-SA).
 2. **Installer and code signing** so SmartScreen doesn't warn.

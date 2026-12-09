@@ -93,6 +93,19 @@ pub fn split_context(before_caret: &str) -> Context<'_> {
     }
 }
 
+pub fn sentence_words(text: &str) -> Vec<&str> {
+    let mut words: Vec<&str> = tokenize(text)
+        .into_iter()
+        .rev()
+        .map_while(|token| match token {
+            Token::Word(word) => Some(word),
+            Token::Boundary => None,
+        })
+        .collect();
+    words.reverse();
+    words
+}
+
 pub fn recent_words(text: &str, limit: usize) -> Vec<&str> {
     let mut words: Vec<&str> = tokenize(text)
         .into_iter()
