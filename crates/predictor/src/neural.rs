@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use crate::dictionary::Language;
+
 const MAGIC: &[u8; 8] = b"TSNWP1\0\0";
 const BOS_INDEX: usize = 1;
 const FIRST_WORD_INDEX: usize = 2;
@@ -131,6 +133,13 @@ impl NextWordModel {
             gate_bias,
             cache: Mutex::new(None),
         })
+    }
+
+    pub fn for_language(language: Language) -> Option<&'static Self> {
+        match language {
+            Language::English => Self::english(),
+            Language::Azerbaijani => None,
+        }
     }
 
     pub fn english() -> Option<&'static Self> {

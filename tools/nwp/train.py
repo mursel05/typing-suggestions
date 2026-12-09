@@ -17,6 +17,10 @@ MAGIC = b"TSNWP1\0\0"
 UNK, BOS = "<unk>", "<s>"
 
 
+def fold_case(word: str) -> str:
+    return word.lower().replace("i\u0307", "i")
+
+
 def open_text(path: Path):
     if path.suffix == ".bz2":
         return bz2.open(path, "rt", encoding="utf-8", errors="replace")
@@ -34,7 +38,7 @@ def sentences(path: Path, column: int | None, language: str | None):
                     continue
                 line = fields[column]
             for part in SENTENCE_END.split(line):
-                words = [word.lower() for word in WORD.findall(part)]
+                words = [fold_case(word) for word in WORD.findall(part)]
                 if 2 <= len(words) <= 40:
                     yield words
 
@@ -43,7 +47,7 @@ def build_vocab(dictionary: Path, corpus_counts: Counter, size: int):
     allowed = set()
     with open(dictionary, encoding="utf-8") as handle:
         for line in handle:
-            word = line.split(" ")[0].strip().lower()
+            word = fold_case(line.split(" ")[0].strip())
             if word:
                 allowed.add(word)
     ranked = [word for word, _ in corpus_counts.most_common() if word in allowed]

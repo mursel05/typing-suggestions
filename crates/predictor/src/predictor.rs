@@ -17,7 +17,7 @@ const SHORT_PREFIX_CHARS: usize = 3;
 const MIN_PREFIX_CHARS: usize = 2;
 const TYPO_MIN_PREFIX_CHARS: usize = 4;
 const NEURAL_WEIGHT: f64 = 0.8;
-const NEURAL_NEXT_WORD_MIN_ENGLISH: f64 = 0.5;
+const NEURAL_NEXT_WORD_MIN_LANGUAGE: f64 = 0.5;
 const TYPO_SCAN_PER_VARIANT: usize = 256;
 const TYPO_MIN_SHARE: f64 = 0.5;
 const TYPO_MAX_EXTRA_CHARS: usize = 3;
@@ -108,10 +108,17 @@ pub enum PersistError {
 }
 
 #[derive(Debug)]
+struct NeuralPrior {
+    language: Language,
+    model: &'static NextWordModel,
+    distribution: Arc<Distribution>,
+    weight: f64,
+}
+
+#[derive(Debug)]
 struct Prior {
     mix: LanguageMix,
-    neural: Option<Arc<Distribution>>,
-    english_weight: f64,
+    neural: Vec<NeuralPrior>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -139,13 +146,18 @@ pub struct Predictor {
     config: PredictorConfig,
     dictionary: BaseDictionary,
     suppressed: HashSet<String>,
-    neural: Option<&'static NextWordModel>,
+    neural: Vec<(Language, &'static NextWordModel)>,
 }
 
-fn neural_for(config: &PredictorConfig) -> Option<&'static NextWordModel> {
-    (config.base_dictionary && config.neural && config.languages.contains(&Language::English))
-        .then(NextWordModel::english)
-        .flatten()
+fn neural_for(config: &PredictorConfig) -> Vec<(Language, &'static NextWordModel)> {
+    if !(config.base_dictionary && config.neural) {
+        return Vec::new();
+    }
+    config
+        .languages
+        .iter()
+        .filter_map(|&language| Some((language, NextWordModel::for_language(language)?)))
+        .collect()
 }
 
 fn suppressed_for(config: &PredictorConfig) -> HashSet<String> {
@@ -408,13 +420,13 @@ impl Predictor {
     }
 
     fn neural_next_word(&self, before_caret: &str) -> Option<String> {
-        let model = self.neural?;
         let prior = self.prior(before_caret, "");
-        if prior.english_weight < NEURAL_NEXT_WORD_MIN_ENGLISH {
-            return None;
-        }
-        let (id, probability) = prior.neural?.top()?;
-        let key = model.word(id);
+        let neural = prior
+            .neural
+            .iter()
+            .find(|neural| neural.weight >= NEURAL_NEXT_WORD_MIN_LANGUAGE)?;
+        let (id, probability) = neural.distribution.top()?;
+        let key = neural.model.word(id);
         if f64::from(probability) < self.config.neural_next_word_min_probability
             || self.suppressed.contains(key)
         {
@@ -431,17 +443,30 @@ impl Predictor {
         let mix = self
             .dictionary
             .mix(&recent_words(before_caret, CONTEXT_WORDS + 1));
-        let english_weight = self.dictionary.weight(&mix, Language::English);
-        let neural = self.neural.filter(|_| english_weight > 0.0).map(|model| {
-            let head = &before_caret[..before_caret.len() - partial.len()];
-            let words: Vec<String> = sentence_words(head).into_iter().map(fold_case).collect();
-            model.distribution(&words)
-        });
-        Prior {
-            mix,
-            neural,
-            english_weight,
-        }
+        let head = &before_caret[..before_caret.len() - partial.len()];
+        let mut words = None;
+        let neural = self
+            .neural
+            .iter()
+            .filter_map(|&(language, model)| {
+                let weight = self.dictionary.weight(&mix, language);
+                (weight > 0.0).then(|| {
+                    let words = words.get_or_insert_with(|| {
+                        sentence_words(head)
+                            .into_iter()
+                            .map(fold_case)
+                            .collect::<Vec<_>>()
+                    });
+                    NeuralPrior {
+                        language,
+                        model,
+                        distribution: model.distribution(words),
+                        weight,
+                    }
+                })
+            })
+            .collect();
+        Prior { mix, neural }
     }
 
     fn context_ids(&self, previous: &[&str]) -> ContextIds {
@@ -479,14 +504,13 @@ impl Predictor {
         let count = id.map_or(0.0, |id| f64::from(self.model.count(id)));
         let observed = self.model.total() as f64;
         let mut dictionary = self.dictionary.conditional(&prior.mix, previous, key);
-        if let (Some(model), Some(distribution)) = (self.neural, &prior.neural)
-            && prior.english_weight > 0.0
-            && let Some(neural) = model.probability(distribution, key)
-        {
-            let english = self
-                .dictionary
-                .conditional_in(Language::English, previous, key);
-            dictionary += prior.english_weight * NEURAL_WEIGHT * (neural - english);
+        for neural in &prior.neural {
+            if let Some(probability) = neural.model.probability(&neural.distribution, key) {
+                let base = self
+                    .dictionary
+                    .conditional_in(neural.language, previous, key);
+                dictionary += neural.weight * NEURAL_WEIGHT * (probability - base);
+            }
         }
         (count + DICTIONARY_PRIOR_WEIGHT * dictionary.max(0.0))
             / (observed + DICTIONARY_PRIOR_WEIGHT)
