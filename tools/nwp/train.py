@@ -43,6 +43,20 @@ def sentences(path: Path, column: int | None, language: str | None):
                     yield words
 
 
+def sample(stream, limit: int):
+    if not limit:
+        return list(stream)
+    reservoir = []
+    for seen, sentence in enumerate(stream):
+        if seen < limit:
+            reservoir.append(sentence)
+        else:
+            slot = random.randint(0, seen)
+            if slot < limit:
+                reservoir[slot] = sentence
+    return reservoir
+
+
 def build_vocab(dictionary: Path, corpus_counts: Counter, size: int):
     allowed = set()
     with open(dictionary, encoding="utf-8") as handle:
@@ -142,10 +156,8 @@ def main():
     if args.threads:
         torch.set_num_threads(args.threads)
 
-    corpus = list(sentences(args.corpus, args.column, args.language))
+    corpus = sample(sentences(args.corpus, args.column, args.language), args.max_sentences)
     random.shuffle(corpus)
-    if args.max_sentences:
-        corpus = corpus[: args.max_sentences]
     counts = Counter(word for sentence in corpus for word in sentence)
     vocab = build_vocab(args.dictionary, counts, args.vocab)
     index = {word: i for i, word in enumerate(vocab)}
