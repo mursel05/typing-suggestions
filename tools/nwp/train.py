@@ -80,12 +80,14 @@ class Model(nn.Module):
         return output @ self.embedding.weight.t() + self.bias
 
 
-def batches(encoded, batch_size, max_len):
-    random.shuffle(encoded)
-    encoded.sort(key=len)
-    groups = [encoded[i : i + batch_size] for i in range(0, len(encoded), batch_size)]
-    random.shuffle(groups)
-    for group in groups:
+def batches(encoded, batch_size, max_len, epoch, skip=0):
+    rng = random.Random(1000 + epoch)
+    ordered = list(encoded)
+    rng.shuffle(ordered)
+    ordered.sort(key=len)
+    groups = [ordered[i : i + batch_size] for i in range(0, len(ordered), batch_size)]
+    rng.shuffle(groups)
+    for group in groups[skip:]:
         length = min(max(len(s) for s in group), max_len + 1)
         inputs = torch.zeros(len(group), length - 1, dtype=torch.long)
         targets = torch.full((len(group), length - 1), -100, dtype=torch.long)
@@ -97,11 +99,27 @@ def batches(encoded, batch_size, max_len):
         yield inputs, targets
 
 
+def save_checkpoint(path: Path, model, optimizer, scheduler, step, steps, vocab):
+    partial = path.with_suffix(path.suffix + ".tmp")
+    torch.save(
+        {
+            "model": model.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict(),
+            "step": step,
+            "steps": steps,
+            "vocab": vocab,
+        },
+        partial,
+    )
+    partial.replace(path)
+
+
 def evaluate(model, encoded, batch_size, max_len):
     model.eval()
     loss_sum, count, correct = 0.0, 0, 0
     with torch.no_grad():
-        for inputs, targets in batches(list(encoded), batch_size, max_len):
+        for inputs, targets in batches(encoded, batch_size, max_len, 0):
             logits = model(inputs)
             mask = targets != -100
             loss_sum += nn.functional.cross_entropy(
@@ -149,6 +167,8 @@ def main():
     parser.add_argument("--max-len", type=int, default=24)
     parser.add_argument("--max-sentences", type=int, default=0)
     parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--checkpoint", type=Path, default=None)
+    parser.add_argument("--checkpoint-every", type=int, default=500)
     args = parser.parse_args()
 
     random.seed(1)
@@ -172,10 +192,20 @@ def main():
     optimizer = torch.optim.Adam(model.parameters(), lr=3e-3)
     steps = args.epochs * math.ceil(len(train) / args.batch)
     scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=3e-3, total_steps=steps)
-    started = time.time()
+    per_epoch = math.ceil(len(train) / args.batch)
     step = 0
-    for epoch in range(args.epochs):
-        for inputs, targets in batches(train, args.batch, args.max_len):
+    if args.checkpoint and args.checkpoint.exists():
+        state = torch.load(args.checkpoint, weights_only=False)
+        if state["vocab"] != vocab or state["steps"] != steps:
+            raise SystemExit(f"{args.checkpoint} was made with a different corpus or settings")
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+        step = state["step"]
+        print(f"resumed from {args.checkpoint} at step {step}/{steps}", flush=True)
+    started = time.time()
+    for epoch in range(step // per_epoch, args.epochs):
+        for inputs, targets in batches(train, args.batch, args.max_len, epoch, step - epoch * per_epoch):
             logits = model(inputs)
             loss = nn.functional.cross_entropy(
                 logits.reshape(-1, logits.shape[-1]), targets.reshape(-1), ignore_index=-100
@@ -189,6 +219,8 @@ def main():
             if step % 500 == 0:
                 elapsed = time.time() - started
                 print(f"epoch {epoch} step {step}/{steps} loss {loss.item():.3f} {elapsed / 60:.1f} min", flush=True)
+            if args.checkpoint and step % args.checkpoint_every == 0:
+                save_checkpoint(args.checkpoint, model, optimizer, scheduler, step, steps, vocab)
         perplexity, accuracy = evaluate(model, valid, args.batch, args.max_len)
         print(f"epoch {epoch} valid perplexity {perplexity:.1f} top1 {accuracy:.3f}", flush=True)
         export(model, vocab, args.out)
