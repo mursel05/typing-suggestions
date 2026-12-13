@@ -17,7 +17,7 @@ const SHORT_PREFIX_CHARS: usize = 3;
 const MIN_PREFIX_CHARS: usize = 2;
 const TYPO_MIN_PREFIX_CHARS: usize = 4;
 const NEURAL_WEIGHT: f64 = 0.8;
-const NEURAL_NEXT_WORD_MIN_LANGUAGE: f64 = 0.5;
+const NEURAL_MIN_LANGUAGE_WEIGHT: f64 = 0.5;
 const TYPO_SCAN_PER_VARIANT: usize = 256;
 const TYPO_MIN_SHARE: f64 = 0.5;
 const TYPO_MAX_EXTRA_CHARS: usize = 3;
@@ -421,10 +421,7 @@ impl Predictor {
 
     fn neural_next_word(&self, before_caret: &str) -> Option<String> {
         let prior = self.prior(before_caret, "");
-        let neural = prior
-            .neural
-            .iter()
-            .find(|neural| neural.weight >= NEURAL_NEXT_WORD_MIN_LANGUAGE)?;
+        let neural = prior.neural.first()?;
         let (id, probability) = neural.distribution.top()?;
         let key = neural.model.word(id);
         if f64::from(probability) < self.config.neural_next_word_min_probability
@@ -450,7 +447,7 @@ impl Predictor {
             .iter()
             .filter_map(|&(language, model)| {
                 let weight = self.dictionary.weight(&mix, language);
-                (weight > 0.0).then(|| {
+                (weight >= NEURAL_MIN_LANGUAGE_WEIGHT).then(|| {
                     let words = words.get_or_insert_with(|| {
                         sentence_words(head)
                             .into_iter()

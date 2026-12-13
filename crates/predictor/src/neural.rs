@@ -138,7 +138,7 @@ impl NextWordModel {
     pub fn for_language(language: Language) -> Option<&'static Self> {
         match language {
             Language::English => Self::english(),
-            Language::Azerbaijani => None,
+            Language::Azerbaijani => Self::azerbaijani(),
         }
     }
 
@@ -146,6 +146,13 @@ impl NextWordModel {
         static ENGLISH: OnceLock<Option<NextWordModel>> = OnceLock::new();
         ENGLISH
             .get_or_init(|| NextWordModel::parse(include_bytes!("../data/en_nwp.bin")).ok())
+            .as_ref()
+    }
+
+    pub fn azerbaijani() -> Option<&'static Self> {
+        static AZERBAIJANI: OnceLock<Option<NextWordModel>> = OnceLock::new();
+        AZERBAIJANI
+            .get_or_init(|| NextWordModel::parse(include_bytes!("../data/az_nwp.bin")).ok())
             .as_ref()
     }
 

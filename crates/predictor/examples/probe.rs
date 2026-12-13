@@ -13,11 +13,30 @@ const AZ_TEXTS: &[&str] = &[
     "Dostum, bu gün işdə çox məşğul idim, ona görə də zəngə cavab verə bilmədim. Axşam evdə olacağam, istəsən görüşək. Həmçinin keçən dəfə danışdığımız kitabı da gətirərəm.",
 ];
 
+fn option(name: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let position = args.iter().position(|arg| arg == name)?;
+    args.get(position + 1).cloned()
+}
+
 fn main() {
     let short: f64 = std::env::args()
         .nth(1)
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.25);
+    let neural = !std::env::args().any(|arg| arg == "--no-neural");
+    let limit: usize = option("--limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200);
+    let file_texts: Option<Vec<String>> = option("--file").map(|path| {
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {path}: {error}"))
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .take(limit)
+            .map(str::to_owned)
+            .collect()
+    });
     let verbose = std::env::args().any(|arg| arg == "-v");
     let languages = if std::env::args().any(|arg| arg == "--az") {
         vec![Language::English, Language::Azerbaijani]
@@ -28,14 +47,15 @@ fn main() {
         base_dictionary: true,
         languages,
         short_prefix_confidence: short,
+        neural,
         ..PredictorConfig::default()
     });
     let (mut positions, mut shown, mut correct) = (0, 0, 0);
     let (mut gaps, mut gap_shown, mut gap_correct) = (0, 0, 0);
-    let texts = if std::env::args().any(|arg| arg == "--az-text") {
-        AZ_TEXTS
-    } else {
-        TEXTS
+    let texts: Vec<&str> = match &file_texts {
+        Some(lines) => lines.iter().map(String::as_str).collect(),
+        None if std::env::args().any(|arg| arg == "--az-text") => AZ_TEXTS.to_vec(),
+        None => TEXTS.to_vec(),
     };
     for text in texts {
         for (index, c) in text.char_indices() {
