@@ -1,11 +1,13 @@
 mod autostart;
 mod caret;
 mod caret_worker;
+mod cli;
 mod controller;
 mod diagnostics;
 mod dpapi;
 mod focus;
 mod inject;
+mod ipc;
 mod keyboard;
 mod overlay;
 mod settings;
@@ -14,13 +16,13 @@ mod tray;
 
 use std::fs::{self, OpenOptions};
 use std::mem::size_of;
-use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use engine::predictor::Predictor;
 use engine::{AppPaths, Config};
 use simplelog::{LevelFilter, WriteLogger};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
@@ -36,31 +38,61 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, MSG, TranslateMessage,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
+
+const INSTANCE_MUTEX: PCWSTR = w!("Local\\TypingSuggestions.SingleInstance");
+const FIND_RUNNING_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Launch {
+    Interactive,
+    Background,
+}
 
 pub fn main() -> anyhow::Result<()> {
     let paths = AppPaths::resolve()?;
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        None => run(paths),
-        Some("train") => {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        None => run(paths, Launch::Interactive),
+        Some("--background") => run(paths, Launch::Background),
+        Some(_) => {
             attach_console();
-            train(&paths, args.map(PathBuf::from).collect())
+            cli::run(&paths, &args)
         }
-        Some("stats") => {
-            attach_console();
-            stats(&paths)
+    }
+}
+
+pub(crate) struct Instance(HANDLE);
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+pub(crate) fn claim_instance() -> anyhow::Result<Option<Instance>> {
+    let handle = unsafe { CreateMutexW(None, true, INSTANCE_MUTEX)? };
+    let instance = Instance(handle);
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return Ok(None);
+    }
+    Ok(Some(instance))
+}
+
+fn show_running_settings() {
+    let deadline = Instant::now() + FIND_RUNNING_TIMEOUT;
+    loop {
+        if let Some(window) = ipc::running_app() {
+            if ipc::send(window, ipc::Command::ShowSettings, &[]).is_none() {
+                log::warn!("the running instance did not answer");
+            }
+            return;
         }
-        Some("forget") => {
-            attach_console();
-            forget(&paths, args.collect())
+        if Instant::now() >= deadline {
+            log::warn!("another instance holds the lock but has no window");
+            return;
         }
-        Some(other) => {
-            attach_console();
-            anyhow::bail!(
-                "unknown command `{other}`; expected `train <files...>`, `forget <words...>` or `stats`"
-            )
-        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -109,7 +141,7 @@ fn disable_power_throttling() {
     }
 }
 
-fn load_predictor(paths: &AppPaths, config: &Config) -> anyhow::Result<Predictor> {
+pub(crate) fn load_predictor(paths: &AppPaths, config: &Config) -> anyhow::Result<Predictor> {
     let sealer = sealer(config);
     let predictor = Predictor::load_or_default(&paths.model, config.predictor_config(), &sealer)
         .with_context(|| format!("failed to load model from {}", paths.model.display()))?;
@@ -129,14 +161,16 @@ pub(crate) fn sealer(config: &Config) -> dpapi::Dpapi {
     }
 }
 
-fn run(paths: AppPaths) -> anyhow::Result<()> {
+fn run(paths: AppPaths, launch: Launch) -> anyhow::Result<()> {
     init_logging(&paths)?;
-    let _instance =
-        unsafe { CreateMutexW(None, true, w!("Local\\TypingSuggestions.SingleInstance"))? };
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+    let Some(_instance) = claim_instance()? else {
         log::info!("another instance is already running");
+        if launch == Launch::Interactive {
+            show_running_settings();
+        }
         return Ok(());
-    }
+    };
+    autostart::upgrade_legacy();
     disable_power_throttling();
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -156,7 +190,10 @@ fn run(paths: AppPaths) -> anyhow::Result<()> {
         paths.config.display()
     );
 
-    controller::create(paths, config, predictor)?;
+    let controller = controller::create(paths, config, predictor)?;
+    if launch == Launch::Interactive {
+        controller::open_settings_later(controller);
+    }
     let hooks = keyboard::HookThread::spawn()?;
 
     let mut message = MSG::default();
@@ -171,65 +208,5 @@ fn run(paths: AppPaths) -> anyhow::Result<()> {
     controller::shutdown();
     unsafe { CoUninitialize() };
     log::info!("stopped");
-    Ok(())
-}
-
-fn train(paths: &AppPaths, files: Vec<PathBuf>) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !files.is_empty(),
-        "usage: typing-suggestions train <file> [file...]"
-    );
-    let config = Config::load_or_create(&paths.config)?;
-    let mut predictor = load_predictor(paths, &config)?;
-    for file in &files {
-        let bytes = fs::read(file).with_context(|| format!("failed to read {}", file.display()))?;
-        predictor.learn(&String::from_utf8_lossy(&bytes));
-        println!("learned {}", file.display());
-    }
-    predictor.save(&paths.model, &sealer(&config))?;
-    println!(
-        "model saved to {} ({} words)",
-        paths.model.display(),
-        predictor.model().vocabulary_size()
-    );
-    Ok(())
-}
-
-fn forget(paths: &AppPaths, words: Vec<String>) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !words.is_empty(),
-        "usage: typing-suggestions forget <word> [word...]"
-    );
-    let _instance =
-        unsafe { CreateMutexW(None, true, w!("Local\\TypingSuggestions.SingleInstance"))? };
-    anyhow::ensure!(
-        unsafe { GetLastError() } != ERROR_ALREADY_EXISTS,
-        "typing-suggestions is running; exit it from the tray first so it does not overwrite the model"
-    );
-    let config = Config::load_or_create(&paths.config)?;
-    let mut predictor = load_predictor(paths, &config)?;
-    for word in &words {
-        if predictor.forget(word) {
-            println!("forgot {word}");
-        } else {
-            println!("not learned: {word}");
-        }
-    }
-    predictor.save(&paths.model, &sealer(&config))?;
-    println!(
-        "model saved to {} ({} words)",
-        paths.model.display(),
-        predictor.model().vocabulary_size()
-    );
-    Ok(())
-}
-
-fn stats(paths: &AppPaths) -> anyhow::Result<()> {
-    let config = Config::load_or_create(&paths.config)?;
-    let predictor = load_predictor(paths, &config)?;
-    println!("model: {}", paths.model.display());
-    println!("config: {}", paths.config.display());
-    println!("words: {}", predictor.model().vocabulary_size());
-    println!("n-gram entries: {}", predictor.model().ngram_entries());
     Ok(())
 }

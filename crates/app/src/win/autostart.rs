@@ -9,9 +9,13 @@ use windows::core::{HSTRING, PCWSTR, w};
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const VALUE_NAME: PCWSTR = w!("TypingSuggestions");
 
-fn command_line() -> anyhow::Result<String> {
+fn legacy_command_line() -> anyhow::Result<String> {
     let exe = std::env::current_exe()?;
     Ok(format!("\"{}\"", exe.display()))
+}
+
+fn command_line() -> anyhow::Result<String> {
+    Ok(format!("{} --background", legacy_command_line()?))
 }
 
 fn registered_command() -> Option<String> {
@@ -36,10 +40,22 @@ fn registered_command() -> Option<String> {
     Some(text.trim_end_matches('\0').to_owned())
 }
 
-pub fn is_enabled() -> bool {
-    match (registered_command(), command_line()) {
-        (Some(registered), Ok(current)) => registered.eq_ignore_ascii_case(&current),
+fn registered_matches(command: anyhow::Result<String>) -> bool {
+    match (registered_command(), command) {
+        (Some(registered), Ok(expected)) => registered.eq_ignore_ascii_case(&expected),
         _ => false,
+    }
+}
+
+pub fn is_enabled() -> bool {
+    registered_matches(command_line()) || registered_matches(legacy_command_line())
+}
+
+pub fn upgrade_legacy() {
+    if registered_matches(legacy_command_line())
+        && let Err(error) = set_enabled(true)
+    {
+        log::warn!("could not update the start with Windows entry: {error}");
     }
 }
 

@@ -9,7 +9,7 @@ use crate::dictionary::{BaseDictionary, CONTEXT_WORDS, Language, LanguageMix};
 use crate::lexicon::display_form;
 use crate::model::{BOS, Model, Successors, WordId};
 use crate::neural::{Distribution, NextWordModel};
-use crate::tokenize::{recent_words, sentence_words, split_context};
+use crate::tokenize::{Token, recent_words, sentence_words, split_context, tokenize};
 
 const MAX_COMPLETION_SCAN: usize = 4096;
 const DICTIONARY_PRIOR_WEIGHT: f64 = 20_000.0;
@@ -211,6 +211,20 @@ impl Predictor {
 
     pub fn learn(&mut self, text: &str) {
         self.model.learn(text);
+    }
+
+    pub fn add(&mut self, text: &str) -> usize {
+        let times = self
+            .config
+            .min_word_count
+            .max(self.config.next_word_min_count)
+            .max(1);
+        for token in tokenize(text) {
+            if let Token::Word(word) = token {
+                self.suppressed.remove(&fold_case(word));
+            }
+        }
+        self.model.add_phrase(text, times)
     }
 
     pub fn forget(&mut self, word: &str) -> bool {
@@ -783,6 +797,39 @@ mod tests {
             languages: vec![Language::English, Language::Azerbaijani],
             ..PredictorConfig::default()
         })
+    }
+
+    #[test]
+    fn completes_an_email_typed_twice_and_continues_after_its_symbols() {
+        let predictor = trained(&[
+            "reach me at mursal.h05@gmail.com today",
+            "my mail is mursal.h05@gmail.com.",
+        ]);
+        assert_eq!(
+            suggest(&predictor, "send it to murs").as_deref(),
+            Some("al.h05@gmail.com")
+        );
+        assert_eq!(
+            suggest(&predictor, "send it to mursal.h05@").as_deref(),
+            Some("gmail.com")
+        );
+        assert_eq!(suggest(&predictor, "it ended.").as_deref(), None);
+    }
+
+    #[test]
+    fn added_words_and_phrases_are_suggested_at_once() {
+        let mut predictor = bilingual();
+        predictor.forget("typing-suggestions");
+        assert_eq!(predictor.add("@mursel05"), 1);
+        assert_eq!(predictor.add("typing-suggestions"), 1);
+        assert_eq!(predictor.add("best regards"), 2);
+        assert_eq!(suggest(&predictor, "ping @murs").as_deref(), Some("el05"));
+        assert_eq!(
+            suggest(&predictor, "the typing-sug").as_deref(),
+            Some("gestions")
+        );
+        assert_eq!(suggest(&predictor, "best ").as_deref(), Some("regards"));
+        assert_eq!(predictor.add("4111 1111 1111 1111"), 0);
     }
 
     #[test]

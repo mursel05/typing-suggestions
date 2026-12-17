@@ -8,7 +8,7 @@ Typing Suggestions shows inline ghost text after the caret in any Windows app an
 | --- | --- | --- |
 | `predictor` | any | Tokenizer, n-gram model (unigram/bigram/trigram with interpolation), word completion, next-word and phrase prediction, persistence (postcard). |
 | `engine` | any | `Session`: the text typed since the last caret jump, learning policy, suspension for sensitive fields, and settings (`config.toml`, blocklist). |
-| `typing-suggestions` (`crates/app`) | Windows | Keyboard/mouse hooks, focus tracking, caret lookup, ghost-text overlay, text injection, tray menu, CLI (`train`, `stats`). |
+| `typing-suggestions` (`crates/app`) | Windows | Keyboard/mouse hooks, focus tracking, caret lookup, ghost-text overlay, text injection, tray menu, CLI (`add`, `train`, `forget`, `stats`, `settings`; handed to the running app over WM_COPYDATA when it is up) and the `tsg` console wrapper. |
 
 `predictor` and `engine` have no Windows dependencies, so all prediction and session logic is unit-tested on any OS.
 

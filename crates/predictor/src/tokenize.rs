@@ -21,22 +21,58 @@ pub fn is_sentence_end(c: char) -> bool {
     matches!(c, '.' | '!' | '?' | '\n' | '\r' | ';' | ':' | '…')
 }
 
+const MAX_CONNECTOR_RUN: usize = 3;
+
+pub fn is_connector(c: char) -> bool {
+    is_joiner(c) || matches!(c, '.' | '@' | '/' | '\\' | ':' | '+' | '#' | '~')
+}
+
+pub fn is_token_char(c: char) -> bool {
+    c.is_alphanumeric() || is_connector(c)
+}
+
+fn is_prefix_mark(c: char) -> bool {
+    matches!(c, '@' | '#')
+}
+
+fn connector_run_end(chars: &[(usize, char)], from: usize) -> usize {
+    chars[from..]
+        .iter()
+        .position(|&(_, c)| !is_connector(c))
+        .map_or(chars.len(), |offset| from + offset)
+}
+
+fn joins_token(chars: &[(usize, char)], from: usize, in_word: bool) -> Option<usize> {
+    let end = connector_run_end(chars, from);
+    let next_is_word = chars.get(end).is_some_and(|&(_, c)| c.is_alphanumeric());
+    let run = end - from;
+    let joins = next_is_word
+        && if in_word {
+            run <= MAX_CONNECTOR_RUN
+        } else {
+            run == 1 && is_prefix_mark(chars[from].1)
+        };
+    joins.then_some(end)
+}
+
 pub fn tokenize(text: &str) -> Vec<Token<'_>> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut tokens = Vec::new();
     let mut start: Option<usize> = None;
-    let mut chars = text.char_indices().peekable();
+    let mut position = 0;
 
-    while let Some((index, c)) = chars.next() {
+    while position < chars.len() {
+        let (index, c) = chars[position];
         if c.is_alphanumeric() {
             start.get_or_insert(index);
+            position += 1;
             continue;
         }
-        let joins_word = is_joiner(c)
-            && start.is_some()
-            && chars
-                .peek()
-                .is_some_and(|&(_, next)| next.is_alphanumeric());
-        if joins_word {
+        if is_connector(c)
+            && let Some(end) = joins_token(&chars, position, start.is_some())
+        {
+            start.get_or_insert(index);
+            position = end;
             continue;
         }
         if let Some(word_start) = start.take() {
@@ -45,11 +81,34 @@ pub fn tokenize(text: &str) -> Vec<Token<'_>> {
         if is_sentence_end(c) && tokens.last() != Some(&Token::Boundary) {
             tokens.push(Token::Boundary);
         }
+        position += 1;
     }
     if let Some(word_start) = start {
         tokens.push(Token::Word(&text[word_start..]));
     }
     tokens
+}
+
+pub fn trailing_partial(before_caret: &str) -> &str {
+    let run_start = before_caret
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_token_char(c))
+        .last()
+        .map_or(before_caret.len(), |(index, _)| index);
+    let run = &before_caret[run_start..];
+    let word_start = run.find(char::is_alphanumeric).unwrap_or(run.len());
+    let leading = &run[..word_start];
+    let keeps_mark = leading.chars().last().is_some_and(is_prefix_mark) && word_start < run.len();
+    if keeps_mark {
+        &run[word_start - 1..]
+    } else {
+        &run[word_start..]
+    }
+}
+
+pub fn has_connector(word: &str) -> bool {
+    word.chars().any(|c| is_connector(c) && !is_joiner(c))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -60,14 +119,8 @@ pub struct Context<'a> {
 }
 
 pub fn split_context(before_caret: &str) -> Context<'_> {
-    let partial_start = before_caret
-        .char_indices()
-        .rev()
-        .take_while(|&(_, c)| c.is_alphanumeric() || is_joiner(c))
-        .last()
-        .map_or(before_caret.len(), |(index, _)| index);
-    let partial = before_caret[partial_start..].trim_start_matches(is_joiner);
-    let head = &before_caret[..partial_start];
+    let partial = trailing_partial(before_caret);
+    let head = &before_caret[..before_caret.len() - partial.len()];
 
     let mut previous = Vec::new();
     for token in tokenize(head).into_iter().rev() {
@@ -194,6 +247,63 @@ mod tests {
         assert!(context.previous.is_empty());
         assert_eq!(context.partial, "Th");
         assert!(split_context("Done. ").previous.is_empty());
+    }
+
+    #[test]
+    fn keeps_emails_links_handles_and_versions_whole() {
+        let tokens = tokenize(
+            "Mail me at mursal.h@gmail.com. See https://github.com/mursel05, @mursel05 and v0.2.0!",
+        );
+        assert_eq!(
+            tokens,
+            vec![
+                Token::Word("Mail"),
+                Token::Word("me"),
+                Token::Word("at"),
+                Token::Word("mursal.h@gmail.com"),
+                Token::Boundary,
+                Token::Word("See"),
+                Token::Word("https://github.com/mursel05"),
+                Token::Word("@mursel05"),
+                Token::Word("and"),
+                Token::Word("v0.2.0"),
+                Token::Boundary,
+            ]
+        );
+    }
+
+    #[test]
+    fn trims_symbols_that_do_not_join_words() {
+        assert_eq!(
+            tokenize("end... next -- (quoted) a@ /tmp"),
+            vec![
+                Token::Word("end"),
+                Token::Boundary,
+                Token::Word("next"),
+                Token::Word("quoted"),
+                Token::Word("a"),
+                Token::Word("tmp"),
+            ]
+        );
+        assert_eq!(
+            tokenize("a::::b"),
+            vec![Token::Word("a"), Token::Boundary, Token::Word("b")]
+        );
+    }
+
+    #[test]
+    fn partial_spans_symbols_inside_the_word_being_typed() {
+        assert_eq!(split_context("write to mursal.h@gm").partial, "mursal.h@gm");
+        assert_eq!(split_context("write to mursal.").partial, "mursal.");
+        assert_eq!(split_context("ping @mur").partial, "@mur");
+        assert_eq!(split_context("see (/home").partial, "home");
+        assert_eq!(
+            split_context("write to mursal.h").previous,
+            vec!["write", "to"]
+        );
+        let after = split_context("Done. Th");
+        assert!(after.after_sentence_end);
+        assert_eq!(after.partial, "Th");
     }
 
     #[test]

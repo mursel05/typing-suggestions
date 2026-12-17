@@ -1,3 +1,4 @@
 /target
 *.bin
 !crates/predictor/data/*.bin
+/dist

@@ -15,8 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, IDYES, KillTimer, MB_DEFBUTTON2, MB_ICONWARNING,
     MB_SETFOREGROUND, MB_YESNO, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DESTROY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSW, WS_OVERLAPPED,
+    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_COPYDATA, WM_DESTROY, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -26,15 +26,17 @@ use super::caret_worker::CaretWorker;
 use super::diagnostics;
 use super::focus::{self, Automation};
 use super::inject;
+use super::ipc::{self, Command, Request};
 use super::overlay::Overlay;
 use super::settings::{self, SettingsAction, SettingsValues};
 use super::shared::{WM_APP_CARET, WM_APP_INPUT, WM_APP_TRAY, shared};
 use super::tray::{self, MenuCommand, Tray};
 
-const CLASS_NAME: PCWSTR = w!("TypingSuggestionsController");
+const CLASS_NAME: PCWSTR = ipc::CONTROLLER_CLASS;
 const WM_APP_FOCUS: u32 = WM_APP + 3;
 const WM_APP_MENU: u32 = WM_APP + 5;
 const WM_APP_SETTINGS: u32 = WM_APP + 6;
+const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 7;
 const TIMER_REFRESH: usize = 1;
 const TIMER_SAVE: usize = 2;
 const TIMER_STATS: usize = 3;
@@ -148,6 +150,10 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
     Ok(hwnd)
 }
 
+pub fn open_settings_later(hwnd: HWND) {
+    repost(hwnd, WM_APP_OPEN_SETTINGS);
+}
+
 pub fn shutdown() {
     APP.with(|cell| {
         if let Some(mut app) = cell.borrow_mut().take() {
@@ -259,6 +265,14 @@ unsafe extern "system" fn controller_proc(
             with_app_or_defer(message, App::on_settings);
             LRESULT(0)
         }
+        WM_APP_OPEN_SETTINGS => {
+            with_app_or_defer(message, App::open_settings);
+            LRESULT(0)
+        }
+        WM_COPYDATA => match unsafe { ipc::decode(lparam) } {
+            Some(request) => with_app(|app| app.serve(request)).map_or(LRESULT(0), ipc::reply),
+            None => LRESULT(0),
+        },
         WM_APP_CARET => {
             with_app_or_defer(message, App::on_caret);
             LRESULT(0)
@@ -617,6 +631,58 @@ impl App {
         self.on_focus_changed();
         settings::update_stats(&self.stats_text());
         log::info!("settings saved from the settings window");
+    }
+
+    fn serve(&mut self, request: Request) -> usize {
+        let Request { command, entries } = request;
+        let served = match command {
+            Command::Add => {
+                let mut added = 0;
+                let mut config_changed = false;
+                for entry in &entries {
+                    added += self.session.add(entry);
+                    config_changed |= self.config.allow_suggesting(entry);
+                }
+                if config_changed {
+                    self.save_config();
+                }
+                log::info!("added {added} word(s) from the command line");
+                added
+            }
+            Command::Learn => {
+                for text in &entries {
+                    self.session.learn_text(text);
+                }
+                log::info!("learned {} text(s) from the command line", entries.len());
+                entries.len()
+            }
+            Command::Forget => {
+                let mut forgotten = 0;
+                let mut config_changed = false;
+                for word in &entries {
+                    forgotten += usize::from(self.session.forget_word(word));
+                    config_changed |= self.config.add_never_suggest(word);
+                }
+                if config_changed {
+                    self.save_config();
+                }
+                log::info!("forgot {forgotten} word(s) from the command line");
+                forgotten
+            }
+            Command::ShowSettings => {
+                open_settings_later(self.hwnd);
+                return 0;
+            }
+        };
+        self.hide();
+        self.persist();
+        served
+    }
+
+    fn save_config(&self) {
+        if let Err(error) = self.config.save(&self.paths.config) {
+            log::error!("failed to save settings: {error}");
+        }
     }
 
     fn remember_forgotten(&mut self) {
