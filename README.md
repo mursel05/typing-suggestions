@@ -4,7 +4,13 @@ Copilot-style inline word and phrase suggestions in every Windows app. Type, see
 
 ## Install
 
-Download the zip from [Releases](https://github.com/mursel05/typing-suggestions/releases), extract it and run `typing-suggestions.exe`. The exe is not code-signed yet, so SmartScreen may warn on first run.
+Download `typing-suggestions-vX.Y.Z-setup.exe` from [Releases](https://github.com/mursel05/typing-suggestions/releases) and run it. It installs for your Windows account only (no admin rights) into `%LOCALAPPDATA%\Programs\Typing Suggestions`, adds a **Typing Suggestions** Start menu entry, and optionally starts with Windows and puts the `tsg` command on your PATH. The installer and exe are not code-signed yet, so SmartScreen may warn: choose "More info" > "Run anyway".
+
+The app lives in the tray. Opening it from the Start menu while it is already running brings up its settings window instead of starting a second copy.
+
+To uninstall, use **Settings > Apps > Installed apps > Typing Suggestions > Uninstall**. It stops the app, removes the start-with-Windows entry and `tsg` from PATH, and asks whether to also delete what it has learned and your settings (No keeps them for a reinstall).
+
+A portable zip (`typing-suggestions.exe` and `tsg.exe`) is also attached to each release. To remove the portable version, turn off "Start with Windows" in the tray, exit from the tray, and delete the folder; your data is in the two folders listed under [Settings](#settings).
 
 ## Build
 
@@ -15,19 +21,30 @@ cargo build --release
 .\target\release\typing-suggestions.exe
 ```
 
-The app runs in the tray. Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, start with Windows, export or reset what it has learned, open settings (switches and usage stats), reload settings or exit.
+Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, start with Windows, export or reset what it has learned, open settings (switches and usage stats), reload settings or exit.
 
-To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matching tag (`git tag v0.2.0 && git push origin v0.2.0`). CI builds, tests and attaches the zip to a draft release that you publish from GitHub.
+To build the installer locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run `ISCC /DAppVersion=0.3.0 installer\typing-suggestions.iss` after the release build; it writes `dist\typing-suggestions-v0.3.0-setup.exe`.
+
+To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matching tag (`git tag v0.3.0 && git push origin v0.3.0`). CI builds, tests and attaches the installer, the zip and `SHA256SUMS.txt` to a draft release that you publish from GitHub.
 
 ## Teach it your vocabulary
 
-Common English and Azerbaijani words complete out of the box from built-in 30k-word dictionaries, and a small built-in neural next-word model (like a phone keyboard's) ranks English words by the whole sentence so far; the language of the words you just typed decides which list weighs more. Your own words and phrases are learned as you type and take priority. To bootstrap it from your own writing (notes, exported emails, docs), or to drop learned words you don't want (exit the app from the tray first):
+Common English and Azerbaijani words complete out of the box from built-in 30k-word dictionaries, and small built-in neural next-word models (like a phone keyboard's) rank words by the whole sentence so far; the language of the words you just typed decides which list weighs more. Your own words and phrases are learned as you type and take priority.
+
+Emails, links, @handles, file paths and versions are learned as one word, so after you type `you@example.com` twice it is suggested after a few letters like any other word, and Tab inserts all of it. Long digit runs (6 or more digits, such as card numbers, IBANs, phone numbers and one-time codes) are never learned.
+
+The `tsg` command works whether or not the app is running; changes apply at once:
 
 ```powershell
-.\target\release\typing-suggestions.exe train notes.txt emails.txt
-.\target\release\typing-suggestions.exe forget teh wrongword
-.\target\release\typing-suggestions.exe stats
+tsg add you@example.com "best regards" @mursel05   # suggested right away; quote phrases
+tsg train notes.txt emails.txt                      # learn from your own writing
+tsg forget teh wrongword                            # remove and never suggest again
+tsg stats                                           # model size and file locations
+tsg settings                                        # open the settings window
+tsg help
 ```
+
+`tsg` is installed next to `typing-suggestions.exe`; the portable zip has it too (`.\tsg.exe add ...`).
 
 ## Settings
 
@@ -51,7 +68,7 @@ Common English and Azerbaijani words complete out of the box from built-in 30k-w
 | `max_model_ngrams` | `2000000` | Rare n-grams are pruned above this size |
 | `overlay.font_family` / `color` / `opacity` / `font_scale` | `Segoe UI`, `#8c8c8c`, `230`, `0.8` | Ghost text look |
 
-The model is stored at `%LOCALAPPDATA%\typing-suggestions\model.bin` (encrypted with DPAPI), the log next to it.
+The model is stored at `%LOCALAPPDATA%\typing-suggestions\model.bin` (encrypted with DPAPI), the log and usage stats next to it.
 
 ## Development
 

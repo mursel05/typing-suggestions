@@ -3,14 +3,16 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::tokenize::{Token, tokenize};
+use crate::tokenize::{Token, has_connector, tokenize};
 
 pub type WordId = u32;
 
 pub const BOS: WordId = 0;
 
 const MAX_WORD_CHARS: usize = 40;
+const MAX_COMPOUND_CHARS: usize = 64;
 const MAX_DIGITS_PER_WORD: usize = 2;
+const MAX_DIGIT_RUN: usize = 5;
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Successors {
@@ -20,9 +22,13 @@ pub struct Successors {
 
 impl Successors {
     fn add(&mut self, id: WordId) {
-        self.total = self.total.saturating_add(1);
+        self.add_times(id, 1);
+    }
+
+    fn add_times(&mut self, id: WordId, times: u32) {
+        self.total = self.total.saturating_add(times);
         let count = self.next.entry(id).or_default();
-        *count = count.saturating_add(1);
+        *count = count.saturating_add(times);
     }
 
     pub fn count(&self, id: WordId) -> u32 {
@@ -155,7 +161,7 @@ impl Model {
                 continue;
             }
             let sentence_start = context[1] == BOS;
-            let id = self.observe_word(word, sentence_start);
+            let id = self.observe_word(word, sentence_start, 1);
             self.bigrams.entry(context[1]).or_default().add(id);
             self.trigrams
                 .entry((context[0], context[1]))
@@ -176,15 +182,45 @@ impl Model {
         id
     }
 
-    fn observe_word(&mut self, word: &str, sentence_start: bool) -> WordId {
+    fn observe_word(&mut self, word: &str, sentence_start: bool, times: u32) -> WordId {
         let id = self.intern(word);
         let entry = &mut self.words[id as usize];
-        entry.count = entry.count.saturating_add(1);
+        entry.count = entry.count.saturating_add(times);
         if !sentence_start || entry.forms.is_empty() || !is_title_case(word) {
             entry.record_form(word);
         }
-        self.total = self.total.saturating_add(1);
+        self.total = self.total.saturating_add(u64::from(times));
         id
+    }
+
+    pub fn add_phrase(&mut self, text: &str, times: u32) -> usize {
+        let mut added = 0;
+        let mut context: [Option<WordId>; 2] = [None, None];
+        for token in tokenize(text) {
+            let word = match token {
+                Token::Word(word) if is_learnable(word) => word,
+                Token::Word(_) | Token::Boundary => {
+                    context = [None, None];
+                    continue;
+                }
+            };
+            let id = self.observe_word(word, false, times);
+            if let Some(previous) = context[1] {
+                self.bigrams
+                    .entry(previous)
+                    .or_default()
+                    .add_times(id, times);
+                if let Some(first) = context[0] {
+                    self.trigrams
+                        .entry((first, previous))
+                        .or_default()
+                        .add_times(id, times);
+                }
+            }
+            context = [context[1], Some(id)];
+            added += 1;
+        }
+        added
     }
 
     pub fn id(&self, word: &str) -> Option<WordId> {
@@ -312,8 +348,21 @@ impl Model {
 
 fn is_learnable(word: &str) -> bool {
     let chars = word.chars().count();
+    if !word.chars().any(char::is_alphabetic) {
+        return false;
+    }
+    if has_connector(word) {
+        return chars <= MAX_COMPOUND_CHARS && longest_digit_run(word) <= MAX_DIGIT_RUN;
+    }
     let digits = word.chars().filter(char::is_ascii_digit).count();
-    chars <= MAX_WORD_CHARS && digits <= MAX_DIGITS_PER_WORD && digits < chars
+    chars <= MAX_WORD_CHARS && digits <= MAX_DIGITS_PER_WORD
+}
+
+fn longest_digit_run(word: &str) -> usize {
+    word.split(|c: char| !c.is_ascii_digit())
+        .map(str::len)
+        .max()
+        .unwrap_or(0)
 }
 
 fn is_title_case(word: &str) -> bool {
@@ -345,6 +394,47 @@ mod tests {
         assert!(model.id("4111111111111111").is_none());
         assert!(model.id("2024").is_none());
         assert!(model.id("mp3").is_some());
+    }
+
+    #[test]
+    fn learns_emails_links_and_versions_but_not_long_numbers() {
+        let mut model = Model::new();
+        model.learn(
+            "mail Mursal.Test05@gmail.com or see github.com/mursel05/typing-suggestions for v0.2.0. \
+             IBAN AZ21NABZ00000000137010001944 card 4111-1111-1111-1111 code 482913 at x.y123456z",
+        );
+        for word in [
+            "mursal.test05@gmail.com",
+            "github.com/mursel05/typing-suggestions",
+            "v0.2.0",
+        ] {
+            assert!(model.id(word).is_some(), "{word} should be learned");
+        }
+        assert_eq!(
+            model.display(model.id("mursal.test05@gmail.com").unwrap()),
+            "Mursal.Test05@gmail.com"
+        );
+        for word in [
+            "az21nabz00000000137010001944",
+            "4111-1111-1111-1111",
+            "482913",
+            "x.y123456z",
+            "gmail",
+        ] {
+            assert!(model.id(word).is_none(), "{word} should not be learned");
+        }
+    }
+
+    #[test]
+    fn add_phrase_counts_words_and_links_them_without_sentence_context() {
+        let mut model = Model::new();
+        assert_eq!(model.add_phrase("best regards", 3), 2);
+        let best = model.id("best").unwrap();
+        let regards = model.id("regards").unwrap();
+        assert_eq!(model.count(best), 3);
+        assert_eq!(model.bigram(best).unwrap().count(regards), 3);
+        assert!(model.bigram(BOS).is_none());
+        assert_eq!(model.add_phrase("482913", 3), 0);
     }
 
     #[test]

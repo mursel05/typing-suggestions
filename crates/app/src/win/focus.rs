@@ -11,8 +11,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
-    IUIAutomationTextPattern2, IUIAutomationTextRange, TextPatternRangeEndpoint_End,
-    TextPatternRangeEndpoint_Start, TextUnit_Character, UIA_TextPattern2Id, UIA_TextPatternId,
+    IUIAutomationTextPattern2, IUIAutomationTextRange, IUIAutomationValuePattern,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
+    UIA_TextPattern2Id, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ES_PASSWORD, GWL_STYLE, GetClassNameW, GetWindowLongPtrW, GetWindowThreadProcessId,
@@ -90,10 +91,10 @@ impl Automation {
         Ok(Self { client })
     }
 
-    pub fn focused_is_password(&self) -> windows::core::Result<bool> {
+    pub fn focused_is_off_limits(&self) -> windows::core::Result<bool> {
         unsafe {
             let element = self.client.GetFocusedElement()?;
-            Ok(element.CurrentIsPassword()?.as_bool())
+            Ok(element.CurrentIsPassword()?.as_bool() || is_read_only(&element))
         }
     }
 }
@@ -107,7 +108,7 @@ impl Automation {
     pub fn text_context(&self, max_chars: i32) -> windows::core::Result<Option<TextContext>> {
         unsafe {
             let element = self.client.GetFocusedElement()?;
-            if element.CurrentIsPassword()?.as_bool() {
+            if element.CurrentIsPassword()?.as_bool() || is_read_only(&element) {
                 return Ok(None);
             }
             let Some(caret) = caret_range(&element) else {
@@ -137,6 +138,9 @@ impl Automation {
     pub fn caret(&self) -> Option<CaretRect> {
         unsafe {
             let element = self.client.GetFocusedElement().ok()?;
+            if is_read_only(&element) {
+                return None;
+            }
             let caret = caret_range(&element)?;
             let before = caret.Clone().ok()?;
             before
@@ -155,6 +159,15 @@ impl Automation {
                 .unwrap_or_default();
             range_caret_rect(&caret, &previous)
         }
+    }
+}
+
+unsafe fn is_read_only(element: &IUIAutomationElement) -> bool {
+    unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .and_then(|pattern| pattern.CurrentIsReadOnly())
+            .is_ok_and(|read_only| read_only.as_bool())
     }
 }
 

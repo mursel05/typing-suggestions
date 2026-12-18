@@ -24,4 +24,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: typing-suggestions-windows-x64
-          path: target/release/typing-suggestions.exe
+          path: |
+            target/release/typing-suggestions.exe
+            target/release/tsg.exe

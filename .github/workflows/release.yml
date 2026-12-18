@@ -27,20 +27,39 @@ jobs:
           }
       - run: cargo test --workspace
       - run: cargo build --release -p typing-suggestions
-      - name: Package
+      - name: Package zip
         shell: pwsh
         run: |
           $name = "typing-suggestions-$env:GITHUB_REF_NAME-windows-x64"
           New-Item -ItemType Directory $name | Out-Null
-          Copy-Item target/release/typing-suggestions.exe, README.md $name
+          Copy-Item target/release/typing-suggestions.exe, target/release/tsg.exe, README.md $name
           Copy-Item crates/predictor/data/README.md "$name/DATA-CREDITS.md"
           Compress-Archive -Path $name -DestinationPath "$name.zip"
-          (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower() + "  $name.zip" |
-            Out-File -Encoding ascii "$name.zip.sha256"
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+          }
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          & $iscc "/DAppVersion=$version" installer/typing-suggestions.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $files = @("typing-suggestions-$env:GITHUB_REF_NAME-windows-x64.zip",
+                     "dist/typing-suggestions-$env:GITHUB_REF_NAME-setup.exe")
+          $files | ForEach-Object {
+            (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower() + "  " + (Split-Path $_ -Leaf)
+          } | Out-File -Encoding ascii SHA256SUMS.txt
       - name: Create draft release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $name = "typing-suggestions-$env:GITHUB_REF_NAME-windows-x64"
-          gh release create $env:GITHUB_REF_NAME "$name.zip" "$name.zip.sha256" --draft --generate-notes --title $env:GITHUB_REF_NAME
+          gh release create $env:GITHUB_REF_NAME `
+            "dist/typing-suggestions-$env:GITHUB_REF_NAME-setup.exe" `
+            "typing-suggestions-$env:GITHUB_REF_NAME-windows-x64.zip" `
+            SHA256SUMS.txt `
+            --draft --generate-notes --title $env:GITHUB_REF_NAME

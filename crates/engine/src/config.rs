@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use predictor::{Language, PredictorConfig};
+use predictor::{Language, PredictorConfig, Token, fold_case, tokenize};
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_BLOCKED_APPS: &[&str] = &[
@@ -189,6 +189,20 @@ impl Config {
         true
     }
 
+    pub fn allow_suggesting(&mut self, text: &str) -> bool {
+        let words: Vec<String> = tokenize(text)
+            .into_iter()
+            .filter_map(|token| match token {
+                Token::Word(word) => Some(fold_case(word)),
+                Token::Boundary => None,
+            })
+            .collect();
+        let before = self.never_suggest.len();
+        self.never_suggest
+            .retain(|existing| !words.contains(&fold_case(existing.trim())));
+        self.never_suggest.len() != before
+    }
+
     pub fn predictor_config(&self) -> PredictorConfig {
         PredictorConfig {
             max_phrase_words: self.max_phrase_words,
@@ -212,6 +226,16 @@ pub fn app_name(executable: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allow_suggesting_removes_blocked_words_of_an_added_phrase() {
+        let mut config = Config::default();
+        config.add_never_suggest("Regards");
+        config.add_never_suggest("hello");
+        assert!(config.allow_suggesting("best regards"));
+        assert_eq!(config.never_suggest, vec!["hello".to_owned()]);
+        assert!(!config.allow_suggesting("best regards"));
+    }
 
     #[test]
     fn blocklist_matches_case_insensitively_and_by_file_name() {

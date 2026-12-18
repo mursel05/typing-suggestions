@@ -1,4 +1,6 @@
-use predictor::{Predictor, PredictorConfig, Suggestion, is_joiner};
+use predictor::{
+    Predictor, PredictorConfig, Suggestion, is_joiner, is_token_char, trailing_partial,
+};
 
 const MAX_BUFFER_BYTES: usize = 4096;
 const KEEP_BUFFER_BYTES: usize = 1024;
@@ -72,7 +74,7 @@ impl Session {
         let mut injected = None;
         match input {
             Input::Char(c) => {
-                let completes_word = !is_word_char(c) && self.buffer.ends_with(is_word_char);
+                let completes_word = !is_token_char(c) && self.buffer.ends_with(is_token_char);
                 if completes_word {
                     self.learn_pending();
                 }
@@ -190,6 +192,20 @@ impl Session {
         self.dirty = true;
     }
 
+    pub fn add(&mut self, text: &str) -> usize {
+        let added = self.predictor.add(text);
+        self.dirty |= added > 0;
+        self.refresh();
+        added
+    }
+
+    pub fn forget_word(&mut self, word: &str) -> bool {
+        let forgotten = self.predictor.forget(word);
+        self.dirty = true;
+        self.refresh();
+        forgotten
+    }
+
     pub fn predictor(&self) -> &Predictor {
         &self.predictor
     }
@@ -232,8 +248,7 @@ impl Session {
         let word = if self.erase > 0 {
             first.to_owned()
         } else {
-            let partial = &self.buffer[without_trailing_partial(&self.buffer).len()..];
-            format!("{partial}{first}")
+            format!("{}{first}", trailing_partial(&self.buffer))
         };
         if word.trim().is_empty() {
             return;
@@ -347,9 +362,9 @@ impl Session {
 
 fn typed_start(text: &str, seed_len: usize) -> usize {
     let (seed, typed) = text.split_at(seed_len);
-    let continues_word = seed.ends_with(is_word_char) && typed.starts_with(is_word_char);
+    let continues_word = seed.ends_with(is_token_char) && typed.starts_with(is_token_char);
     if continues_word {
-        seed.trim_end_matches(is_word_char).len()
+        without_trailing_partial(seed).len()
     } else {
         seed_len
     }
@@ -360,7 +375,7 @@ fn is_word_char(c: char) -> bool {
 }
 
 fn without_trailing_partial(text: &str) -> &str {
-    text.trim_end_matches(is_word_char)
+    &text[..text.len() - trailing_partial(text).len()]
 }
 
 fn delete_word(buffer: &mut String) {
@@ -694,6 +709,40 @@ mod tests {
         assert!(!session.needs_context());
         session.set_suspended(false);
         assert!(session.needs_context());
+    }
+
+    #[test]
+    fn emails_are_learned_whole_and_can_be_forgotten() {
+        let mut session = session_with(&[]);
+        for _ in 0..2 {
+            type_text(&mut session, "mail mursal.h05@gmail.com. ");
+        }
+        assert_eq!(seen(&session, "mursal.h05@gmail.com"), 2);
+        assert_eq!(seen(&session, "mursal"), 0);
+        assert_eq!(seen(&session, "gmail"), 0);
+        type_text(&mut session, "to mursal.h");
+        assert_eq!(session.suggestion(), Some("05@gmail.com"));
+        let accepted = session.handle(Input::Accept).map(|accepted| accepted.text);
+        assert_eq!(accepted.as_deref(), Some("05@gmail.com"));
+        assert!(session.buffer().ends_with("to mursal.h05@gmail.com"));
+        type_text(&mut session, " to mur");
+        assert_eq!(session.suggestion(), Some("sal.h05@gmail.com"));
+        session.handle(Input::Forget);
+        assert_eq!(
+            session.take_forgotten(),
+            vec!["mursal.h05@gmail.com".to_owned()]
+        );
+        assert_eq!(seen(&session, "mursal.h05@gmail.com"), 0);
+    }
+
+    #[test]
+    fn reset_skips_a_trailing_partial_email() {
+        let mut session = session_with(&[]);
+        type_text(&mut session, "send mursal.h05@gm");
+        session.handle(Input::Reset);
+        assert!(session.predictor().model().id("send").is_some());
+        assert!(session.predictor().model().id("mursal.h05@gm").is_none());
+        assert!(session.predictor().model().id("mursal").is_none());
     }
 
     #[test]
