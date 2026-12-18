@@ -512,7 +512,7 @@ impl App {
             || process
                 .as_deref()
                 .is_some_and(|path| self.config.is_blocked(path));
-        let sensitive = blocked || self.focus_is_password(foreground) || self.focus_is_read_only();
+        let sensitive = blocked || self.focus_is_off_limits(foreground);
         if sensitive {
             self.session.set_suspended(true);
         } else {
