@@ -527,13 +527,7 @@ impl App {
         );
     }
 
-    fn focus_is_read_only(&self) -> bool {
-        self.automation
-            .as_ref()
-            .is_some_and(|automation| automation.focused_is_read_only().unwrap_or(false))
-    }
-
-    fn focus_is_password(&self, foreground: HWND) -> bool {
+    fn focus_is_off_limits(&self, foreground: HWND) -> bool {
         let win32 = caret::focus_info(foreground)
             .is_some_and(|info| focus::is_win32_password_edit(info.focus));
         if win32 {
@@ -542,8 +536,8 @@ impl App {
         let Some(automation) = &self.automation else {
             return false;
         };
-        match automation.focused_is_password() {
-            Ok(is_password) => is_password,
+        match automation.focused_is_off_limits() {
+            Ok(off_limits) => off_limits,
             Err(error) => {
                 log::debug!("UI Automation focus query failed: {error}");
                 false

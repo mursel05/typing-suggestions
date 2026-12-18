@@ -91,17 +91,10 @@ impl Automation {
         Ok(Self { client })
     }
 
-    pub fn focused_is_password(&self) -> windows::core::Result<bool> {
+    pub fn focused_is_off_limits(&self) -> windows::core::Result<bool> {
         unsafe {
             let element = self.client.GetFocusedElement()?;
-            Ok(element.CurrentIsPassword()?.as_bool())
-        }
-    }
-
-    pub fn focused_is_read_only(&self) -> windows::core::Result<bool> {
-        unsafe {
-            let element = self.client.GetFocusedElement()?;
-            Ok(is_read_only(&element))
+            Ok(element.CurrentIsPassword()?.as_bool() || is_read_only(&element))
         }
     }
 }
