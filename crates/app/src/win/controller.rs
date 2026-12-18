@@ -512,7 +512,7 @@ impl App {
             || process
                 .as_deref()
                 .is_some_and(|path| self.config.is_blocked(path));
-        let sensitive = blocked || self.focus_is_password(foreground);
+        let sensitive = blocked || self.focus_is_password(foreground) || self.focus_is_read_only();
         if sensitive {
             self.session.set_suspended(true);
         } else {
@@ -525,6 +525,12 @@ impl App {
             "focus changed: process={} suspended={sensitive}",
             process.as_deref().unwrap_or("?")
         );
+    }
+
+    fn focus_is_read_only(&self) -> bool {
+        self.automation
+            .as_ref()
+            .is_some_and(|automation| automation.focused_is_read_only().unwrap_or(false))
     }
 
     fn focus_is_password(&self, foreground: HWND) -> bool {
