@@ -77,7 +77,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-`predictor` and `engine` are platform independent and tested on any OS. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+`predictor` and `engine` are platform independent and tested on any OS. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Data
 
