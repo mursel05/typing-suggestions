@@ -335,6 +335,9 @@ impl Model {
         if model.words.is_empty() {
             model.words.push(Word::new(String::new()));
         }
+        if !model.ngram_ids_are_known() {
+            return Err(postcard::Error::DeserializeBadEncoding);
+        }
         model.index = model
             .words
             .iter()
@@ -343,6 +346,18 @@ impl Model {
             .filter_map(|(id, word)| Some((word.key.clone(), WordId::try_from(id).ok()?)))
             .collect();
         Ok(model)
+    }
+
+    fn ngram_ids_are_known(&self) -> bool {
+        let known = |id: &WordId| (*id as usize) < self.words.len();
+        let bigrams = self
+            .bigrams
+            .iter()
+            .all(|(id, successors)| known(id) && successors.next.keys().all(known));
+        let trigrams = self.trigrams.iter().all(|((first, second), successors)| {
+            known(first) && known(second) && successors.next.keys().all(known)
+        });
+        bigrams && trigrams
     }
 }
 
@@ -513,6 +528,67 @@ mod tests {
                 .all(|(word, _)| *word != "secret")
         );
         assert_eq!(model.words_by_count()[0], ("see", 2));
+    }
+
+    fn corrupt_copy(model: &Model, edit: impl FnOnce(&mut Model)) -> Vec<u8> {
+        let mut copy = model.clone();
+        edit(&mut copy);
+        copy.to_bytes().unwrap()
+    }
+
+    #[test]
+    fn rejects_models_whose_ngrams_point_past_the_vocabulary() {
+        let mut model = Model::new();
+        model.learn("one two three");
+        let one = model.id("one").unwrap();
+        let past = WordId::try_from(model.words.len()).unwrap();
+        let dangling_successor = corrupt_copy(&model, |copy| {
+            copy.bigrams.entry(one).or_default().add(past);
+        });
+        let dangling_bigram = corrupt_copy(&model, |copy| {
+            copy.bigrams.entry(past).or_default().add(one);
+        });
+        let dangling_trigram = corrupt_copy(&model, |copy| {
+            copy.trigrams.entry((one, past)).or_default().add(one);
+        });
+        for bytes in [dangling_successor, dangling_bigram, dangling_trigram] {
+            assert!(Model::from_bytes(&bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn never_panics_on_truncated_or_garbage_model_bytes() {
+        let mut model = Model::new();
+        model.learn("see you soon. see you later. mail me at a.b@example.com");
+        let bytes = model.to_bytes().unwrap();
+        for end in 0..bytes.len() {
+            let _ = Model::from_bytes(&bytes[..end]);
+        }
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..2000 {
+            let mut mutated = bytes.clone();
+            for _ in 0..1 + next() % 4 {
+                let index = (next() as usize) % mutated.len();
+                mutated[index] = next() as u8;
+            }
+            if let Ok(restored) = Model::from_bytes(&mutated) {
+                for id in restored.completions("") {
+                    let _ = restored.display(id);
+                }
+                let _ = restored.words_by_count();
+            }
+        }
+        for length in [1usize, 7, 64, 4096] {
+            let noise: Vec<u8> = (0..length).map(|_| next() as u8).collect();
+            let _ = Model::from_bytes(&noise);
+        }
+        assert!(Model::from_bytes(&[0xff; 16]).is_err());
     }
 
     #[test]
