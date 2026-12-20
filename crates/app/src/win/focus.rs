@@ -10,15 +10,15 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
     IUIAutomationTextPattern2, IUIAutomationTextRange, IUIAutomationValuePattern,
     TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
-    UIA_TextPattern2Id, UIA_TextPatternId, UIA_ValuePatternId,
+    UIA_E_TIMEOUT, UIA_TextPattern2Id, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ES_PASSWORD, GWL_STYLE, GetClassNameW, GetWindowLongPtrW, GetWindowThreadProcessId,
 };
-use windows::core::{BOOL, PWSTR};
+use windows::core::{BOOL, Interface, PWSTR};
 
 use super::caret::CaretRect;
 
@@ -81,22 +81,38 @@ pub fn is_win32_password_edit(window: HWND) -> bool {
     style & ES_PASSWORD as isize != 0
 }
 
+const ANSWER_TIMEOUT_MS: u32 = 500;
+
 pub struct Automation {
     client: IUIAutomation,
 }
 
 impl Automation {
     pub fn new() -> windows::core::Result<Self> {
-        let client = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
-        Ok(Self { client })
+        unsafe {
+            let client: IUIAutomation =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+            let timeouts: IUIAutomation2 = client.cast()?;
+            timeouts.SetConnectionTimeout(ANSWER_TIMEOUT_MS)?;
+            timeouts.SetTransactionTimeout(ANSWER_TIMEOUT_MS)?;
+            Ok(Self { client })
+        }
     }
 
     pub fn focused_is_off_limits(&self) -> windows::core::Result<bool> {
         unsafe {
             let element = self.client.GetFocusedElement()?;
-            Ok(element.CurrentIsPassword()?.as_bool() || is_read_only(&element))
+            is_off_limits(&element)
         }
     }
+}
+
+pub fn timed_out(error: &windows::core::Error) -> bool {
+    error.code().0 as u32 == UIA_E_TIMEOUT
+}
+
+unsafe fn is_off_limits(element: &IUIAutomationElement) -> windows::core::Result<bool> {
+    unsafe { Ok(element.CurrentIsPassword()?.as_bool() || is_read_only(element)?) }
 }
 
 pub struct TextContext {
@@ -108,7 +124,7 @@ impl Automation {
     pub fn text_context(&self, max_chars: i32) -> windows::core::Result<Option<TextContext>> {
         unsafe {
             let element = self.client.GetFocusedElement()?;
-            if element.CurrentIsPassword()?.as_bool() || is_read_only(&element) {
+            if is_off_limits(&element)? {
                 return Ok(None);
             }
             let Some(caret) = caret_range(&element) else {
@@ -138,7 +154,7 @@ impl Automation {
     pub fn caret(&self) -> Option<CaretRect> {
         unsafe {
             let element = self.client.GetFocusedElement().ok()?;
-            if is_read_only(&element) {
+            if is_read_only(&element).ok()? {
                 return None;
             }
             let caret = caret_range(&element)?;
@@ -162,12 +178,16 @@ impl Automation {
     }
 }
 
-unsafe fn is_read_only(element: &IUIAutomationElement) -> bool {
-    unsafe {
+unsafe fn is_read_only(element: &IUIAutomationElement) -> windows::core::Result<bool> {
+    let read_only = unsafe {
         element
             .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             .and_then(|pattern| pattern.CurrentIsReadOnly())
-            .is_ok_and(|read_only| read_only.as_bool())
+    };
+    match read_only {
+        Ok(read_only) => Ok(read_only.as_bool()),
+        Err(error) if timed_out(&error) => Err(error),
+        Err(_) => Ok(false),
     }
 }
 
@@ -262,5 +282,73 @@ unsafe fn bounding_rects(range: &IUIAutomationTextRange) -> Vec<[f64; 4]> {
         }
         let _ = SafeArrayDestroy(array);
         rects
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        WINDOW_EX_STYLE, WS_POPUP,
+    };
+    use windows::core::w;
+
+    use super::*;
+
+    #[test]
+    fn a_frozen_app_is_given_up_on_quickly_and_counts_as_timed_out() {
+        let (window_sender, window_receiver) = mpsc::channel();
+        let (freeze_sender, freeze_receiver) = mpsc::channel::<()>();
+        let (frozen_sender, frozen_receiver) = mpsc::channel();
+        let (finish_sender, finish_receiver) = mpsc::channel::<()>();
+        let app = thread::spawn(move || unsafe {
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("Static"),
+                w!("frozen"),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            window_sender.send(window.0 as isize).unwrap();
+            while freeze_receiver.try_recv().is_err() {
+                let mut message = MSG::default();
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&message);
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            frozen_sender.send(()).unwrap();
+            let _ = finish_receiver.recv();
+            let _ = DestroyWindow(window);
+        });
+
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        let automation = Automation::new().unwrap();
+        let window = HWND(window_receiver.recv().unwrap() as *mut _);
+        let element = unsafe { automation.client.ElementFromHandle(window) }.unwrap();
+        freeze_sender.send(()).unwrap();
+        frozen_receiver.recv().unwrap();
+
+        let started = Instant::now();
+        let result = unsafe { is_off_limits(&element) };
+        let elapsed = started.elapsed();
+        finish_sender.send(()).unwrap();
+        app.join().unwrap();
+
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+        assert!(result.is_err_and(|error| timed_out(&error)));
     }
 }
