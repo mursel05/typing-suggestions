@@ -66,6 +66,7 @@ The hook thread runs at time-critical priority and the process opts out of Windo
 - Tokens with more than two digits (card numbers, codes, phone numbers) are never learned.
 - `learn = false` keeps suggesting from the existing model without updating it.
 - The model lives at `%LOCALAPPDATA%\typing-suggestions\model.bin`, encrypted with DPAPI for the current Windows user, and never leaves the machine.
+- The only network code is the update check in `crates/app/src/win/updater.rs` (WinHTTP, GET only, no cookies, redirects followed only to GitHub hosts, installer verified against `SHA256SUMS.txt`). `crates/engine/tests/privacy_guard.rs` fails CI if network APIs appear anywhere else or if the updater references typing data.
 
 ## Prediction
 

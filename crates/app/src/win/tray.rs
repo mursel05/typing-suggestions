@@ -2,8 +2,8 @@ use std::mem::size_of;
 
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, IDI_APPLICATION, LoadIconW,
@@ -26,11 +26,13 @@ pub enum MenuCommand {
     OpenConfig,
     EditConfigFile,
     ReloadConfig,
+    InstallUpdate,
+    CheckForUpdates,
     Exit,
 }
 
 impl MenuCommand {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::TogglePause,
         Self::ToggleApp,
         Self::ToggleAutostart,
@@ -39,6 +41,8 @@ impl MenuCommand {
         Self::OpenConfig,
         Self::EditConfigFile,
         Self::ReloadConfig,
+        Self::InstallUpdate,
+        Self::CheckForUpdates,
         Self::Exit,
     ];
 
@@ -81,9 +85,7 @@ impl Tray {
         } else {
             "Typing Suggestions"
         };
-        for (slot, unit) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
-            *slot = unit;
-        }
+        copy_truncated(&mut data.szTip, tip);
         data
     }
 
@@ -101,11 +103,29 @@ impl Tray {
         }
     }
 
+    pub fn notify(&self, paused: bool, title: &str, text: &str) {
+        let mut data = self.data(paused);
+        data.uFlags |= NIF_INFO;
+        data.dwInfoFlags = NIIF_INFO;
+        copy_truncated(&mut data.szInfoTitle, title);
+        copy_truncated(&mut data.szInfo, text);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+    }
+
     pub fn remove(&self) {
         let data = self.data(false);
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &data);
         }
+    }
+}
+
+fn copy_truncated(slots: &mut [u16], text: &str) {
+    let room = slots.len() - 1;
+    for (slot, unit) in slots.iter_mut().zip(text.encode_utf16().take(room)) {
+        *slot = unit;
     }
 }
 
@@ -118,6 +138,7 @@ pub struct MenuState<'a> {
     pub paused: bool,
     pub app: Option<AppToggle<'a>>,
     pub autostart: bool,
+    pub update: Option<&'a str>,
 }
 
 pub fn show_menu(hwnd: HWND, state: MenuState) -> Option<MenuCommand> {
@@ -125,6 +146,7 @@ pub fn show_menu(hwnd: HWND, state: MenuState) -> Option<MenuCommand> {
         paused,
         app,
         autostart,
+        update,
     } = state;
     let pause_label = HSTRING::from(if paused { "Resume" } else { "Pause" });
     let app_label = HSTRING::from(match &app {
@@ -138,7 +160,11 @@ pub fn show_menu(hwnd: HWND, state: MenuState) -> Option<MenuCommand> {
         }) => format!("Disable in {name}"),
         None => "Disable in current app".to_owned(),
     });
-    let items = [
+    let mut items = Vec::new();
+    if let Some(label) = update {
+        items.push((MenuCommand::InstallUpdate, HSTRING::from(label), MF_STRING));
+    }
+    items.extend([
         (MenuCommand::TogglePause, pause_label, MF_STRING),
         (
             MenuCommand::ToggleApp,
@@ -178,8 +204,13 @@ pub fn show_menu(hwnd: HWND, state: MenuState) -> Option<MenuCommand> {
             HSTRING::from("Reload settings"),
             MF_STRING,
         ),
+        (
+            MenuCommand::CheckForUpdates,
+            HSTRING::from("Check for updates"),
+            MF_STRING,
+        ),
         (MenuCommand::Exit, HSTRING::from("Exit"), MF_STRING),
-    ];
+    ]);
     let last = items.len() - 1;
     unsafe {
         let menu = CreatePopupMenu().ok()?;

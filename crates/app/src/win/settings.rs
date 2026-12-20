@@ -34,6 +34,7 @@ pub struct SettingsValues {
     pub typo_correction: bool,
     pub encrypt_model: bool,
     pub autostart: bool,
+    pub check_for_updates: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,13 +54,14 @@ enum Control {
     TypoCorrection,
     EncryptModel,
     Autostart,
+    CheckForUpdates,
     Stats,
     EditConfig,
     Save,
     Close,
 }
 
-const CHECKBOXES: [(Control, PCWSTR, i32); 8] = [
+const CHECKBOXES: [(Control, PCWSTR, i32); 9] = [
     (Control::Enabled, w!("Show suggestions"), 0),
     (Control::Learn, w!("Learn from my typing"), 0),
     (Control::BaseDictionary, w!("Built-in dictionaries"), 0),
@@ -72,6 +74,11 @@ const CHECKBOXES: [(Control, PCWSTR, i32); 8] = [
         0,
     ),
     (Control::Autostart, w!("Start with Windows"), 0),
+    (
+        Control::CheckForUpdates,
+        w!("Check GitHub for new versions once a day"),
+        0,
+    ),
 ];
 
 thread_local! {
@@ -282,6 +289,7 @@ fn apply_values(window: HWND, values: SettingsValues) {
     set_checked(window, Control::TypoCorrection, values.typo_correction);
     set_checked(window, Control::EncryptModel, values.encrypt_model);
     set_checked(window, Control::Autostart, values.autostart);
+    set_checked(window, Control::CheckForUpdates, values.check_for_updates);
     sync_language_boxes(window);
 }
 
@@ -304,6 +312,7 @@ fn read_values(window: HWND) -> SettingsValues {
         typo_correction: is_checked(window, Control::TypoCorrection),
         encrypt_model: is_checked(window, Control::EncryptModel),
         autostart: is_checked(window, Control::Autostart),
+        check_for_updates: is_checked(window, Control::CheckForUpdates),
     }
 }
 
