@@ -192,6 +192,11 @@ impl NextWordModel {
         &self.vocab[id]
     }
 
+    pub fn top_word(&self, distribution: &Distribution) -> Option<(String, f32)> {
+        let (id, probability) = distribution.top()?;
+        Some((self.vocab[id].clone(), probability))
+    }
+
     pub fn probability(&self, distribution: &Distribution, key: &str) -> Option<f64> {
         self.index
             .get(key)

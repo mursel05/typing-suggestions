@@ -462,16 +462,15 @@ impl Predictor {
         distribution: &Distribution,
         min_probability: f64,
     ) -> Option<(String, String)> {
-        let (id, probability) = distribution.top()?;
-        let key = model.word(id);
-        if f64::from(probability) < min_probability || self.suppressed.contains(key) {
+        let (key, probability) = model.top_word(distribution)?;
+        if f64::from(probability) < min_probability || self.suppressed.contains(&key) {
             return None;
         }
-        let display = match self.model.id(key) {
+        let display = match self.model.id(&key) {
             Some(id) if self.model.has_forms(id) => self.model.display(id).to_owned(),
-            _ => display_form(key),
+            _ => display_form(&key),
         };
-        Some((key.to_owned(), display))
+        Some((key, display))
     }
 
     fn sentence_keys(&self, head: &str, completed: &str) -> Vec<String> {
