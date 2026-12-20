@@ -2,8 +2,9 @@ use crate::tokenize::fold_case;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::dictionary::{BaseDictionary, CONTEXT_WORDS, Language, LanguageMix};
 use crate::lexicon::display_form;
@@ -105,6 +106,8 @@ pub enum PersistError {
     Io(#[from] io::Error),
     #[error("model file is corrupt: {0}")]
     Codec(#[from] postcard::Error),
+    #[error("model file could not be decrypted: {0}")]
+    Unsealable(io::Error),
 }
 
 #[derive(Debug)]
@@ -255,8 +258,26 @@ impl Predictor {
         config: PredictorConfig,
         sealer: &dyn Sealer,
     ) -> Result<Self, PersistError> {
-        let bytes = sealer.open(fs::read(path)?)?;
+        let bytes = sealer
+            .open(fs::read(path)?)
+            .map_err(PersistError::Unsealable)?;
         Ok(Self::with_model(Model::from_bytes(&bytes)?, config))
+    }
+
+    pub fn load_or_recover(
+        path: &Path,
+        config: PredictorConfig,
+        sealer: &dyn Sealer,
+    ) -> Result<(Self, Option<PathBuf>), PersistError> {
+        match Self::load_or_default(path, config.clone(), sealer) {
+            Ok(predictor) => Ok((predictor, None)),
+            Err(PersistError::Codec(_) | PersistError::Unsealable(_)) => {
+                let aside = unreadable_copy_path(path);
+                fs::rename(path, &aside)?;
+                Ok((Self::new(config), Some(aside)))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn load_or_default(
@@ -775,6 +796,16 @@ fn is_shouting(partial: &str) -> bool {
     letters.len() >= 2 && letters.iter().all(|c| c.is_uppercase())
 }
 
+fn unreadable_copy_path(path: &Path) -> PathBuf {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let stem = path
+        .file_stem()
+        .map_or_else(|| "model".into(), |stem| stem.to_string_lossy());
+    path.with_file_name(format!("{stem}.unreadable-{stamp}.bin"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1105,6 +1136,52 @@ mod tests {
         let restored = Predictor::load(&path, PredictorConfig::default(), &Plain).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(suggest(&restored, "persi"), Some("stence works".into()));
+    }
+
+    #[test]
+    fn moves_a_corrupt_model_aside_and_starts_fresh() {
+        let folder = std::env::temp_dir().join(format!("predictor-recover-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("model.bin");
+        std::fs::write(&path, [0xff; 32]).unwrap();
+        assert!(matches!(
+            Predictor::load(&path, PredictorConfig::default(), &Plain),
+            Err(PersistError::Codec(_))
+        ));
+        let (predictor, aside) =
+            Predictor::load_or_recover(&path, PredictorConfig::default(), &Plain).unwrap();
+        let aside = aside.expect("the corrupt file is kept for the user");
+        assert_eq!(predictor.model().vocabulary_size(), 0);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&aside).unwrap(), vec![0xff; 32]);
+
+        let (_, untouched) =
+            Predictor::load_or_recover(&path, PredictorConfig::default(), &Plain).unwrap();
+        assert!(untouched.is_none());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn moves_a_model_that_cannot_be_decrypted_aside() {
+        struct Refuses;
+        impl Sealer for Refuses {
+            fn seal(&self, plain: Vec<u8>) -> io::Result<Vec<u8>> {
+                Ok(plain)
+            }
+            fn open(&self, _: Vec<u8>) -> io::Result<Vec<u8>> {
+                Err(io::Error::other("wrong user"))
+            }
+        }
+        let folder = std::env::temp_dir().join(format!("predictor-unseal-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("model.bin");
+        trained(&["kept words"; 3]).save(&path, &Plain).unwrap();
+        let (_, aside) =
+            Predictor::load_or_recover(&path, PredictorConfig::default(), &Refuses).unwrap();
+        let aside = aside.unwrap();
+        let restored = Predictor::load(&aside, PredictorConfig::default(), &Plain).unwrap();
+        assert!(restored.model().vocabulary_size() > 0);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     fn with_dictionary() -> Predictor {
