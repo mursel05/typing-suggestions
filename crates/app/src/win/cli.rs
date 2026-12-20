@@ -4,9 +4,11 @@ use std::process::Command as Process;
 
 use anyhow::Context;
 use engine::predictor::{Model, Predictor};
+use engine::update::Version;
 use engine::{AppPaths, Config};
 
 use super::ipc::{self, Command};
+use super::updater;
 use super::{claim_instance, load_predictor, sealer};
 
 const USAGE: &str = "\
@@ -21,6 +23,8 @@ Commands:
   stats                     Show the model size and file locations
   settings                  Open the settings window (starts the app if needed)
   start                     Start the app in the tray
+  update [--check]          Install the newest release from GitHub
+                            (--check only shows whether one exists)
   help                      Show this help";
 
 pub fn run(paths: &AppPaths, args: &[String]) -> anyhow::Result<()> {
@@ -32,6 +36,7 @@ pub fn run(paths: &AppPaths, args: &[String]) -> anyhow::Result<()> {
         "stats" => stats(paths),
         "settings" => settings(),
         "start" => start(),
+        "update" => update(paths, rest),
         "help" | "--help" | "-h" | "/?" => {
             println!(
                 "Typing Suggestions {}\n\n{USAGE}",
@@ -161,6 +166,36 @@ fn start() -> anyhow::Result<()> {
     }
     launch(&["--background"])?;
     println!("Typing Suggestions started in the tray");
+    Ok(())
+}
+
+fn update(paths: &AppPaths, options: &[String]) -> anyhow::Result<()> {
+    let check_only = match options {
+        [] => false,
+        [flag] if flag == "--check" => true,
+        _ => anyhow::bail!("usage: tsg update [--check]"),
+    };
+    let current = Version::current();
+    let latest = updater::latest_release()?;
+    if latest <= current {
+        println!("Typing Suggestions {current} is up to date (latest release: {latest})");
+        return Ok(());
+    }
+    println!("Typing Suggestions {latest} is available (installed: {current})");
+    if check_only {
+        return Ok(());
+    }
+    if !updater::installed_by_setup() {
+        println!(
+            "This copy was not installed with the installer; download it from {}",
+            latest.page_url()
+        );
+        return Ok(());
+    }
+    let installer = updater::download(latest, &paths.downloads)?;
+    println!("checksum verified: {}", installer.display());
+    updater::launch_installer(&installer)?;
+    println!("the installer is running; Typing Suggestions restarts when it finishes");
     Ok(())
 }
 
