@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::dictionary::Language;
@@ -18,7 +18,8 @@ const MAX_CONTEXT_WORDS: usize = 12;
 const MAX_EXPANDED_STEMS: usize = 64;
 const MAX_COMPLETED_STEMS: usize = 24;
 const MIN_EXPANDED_STEM_PROBABILITY: f32 = 1e-6;
-const DOT_LANES: usize = 8;
+const CACHED_DISTRIBUTIONS: usize = 8;
+const LANES: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub enum NeuralError {
@@ -39,7 +40,7 @@ pub struct NextWordModel {
     input_weights: Vec<f32>,
     recurrent_weights: Vec<f32>,
     gate_bias: Vec<f32>,
-    cache: Mutex<Option<(Vec<String>, Arc<Distribution>)>>,
+    cache: Mutex<VecDeque<(Vec<String>, Arc<Distribution>)>>,
 }
 
 #[derive(Debug)]
@@ -151,25 +152,34 @@ fn sigmoid(value: f32) -> f32 {
     1.0 / (1.0 + (-value).exp())
 }
 
-fn dot(weights: &[f32], values: &[f32]) -> f32 {
-    weights.iter().zip(values).map(|(w, v)| w * v).sum()
-}
-
-fn dot_quantized(row: &[i8], values: &[f32]) -> f32 {
-    let (row_lanes, row_rest) = row.as_chunks::<DOT_LANES>();
-    let (value_lanes, value_rest) = values.as_chunks::<DOT_LANES>();
-    let mut sums = [0.0f32; DOT_LANES];
-    for (weights, values) in row_lanes.iter().zip(value_lanes) {
-        for lane in 0..DOT_LANES {
-            sums[lane] += f32::from(weights[lane]) * values[lane];
+fn dot_i8(row: &[i8], hidden: &[f32]) -> f32 {
+    let mut lanes = [0.0f32; LANES];
+    let (row_chunks, row_rest) = row.as_chunks::<LANES>();
+    let (hidden_chunks, hidden_rest) = hidden.as_chunks::<LANES>();
+    for (weights, values) in row_chunks.iter().zip(hidden_chunks) {
+        for lane in 0..LANES {
+            lanes[lane] += f32::from(weights[lane]) * values[lane];
         }
     }
     let rest: f32 = row_rest
         .iter()
-        .zip(value_rest)
-        .map(|(&w, &v)| f32::from(w) * v)
+        .zip(hidden_rest)
+        .map(|(&w, &h)| f32::from(w) * h)
         .sum();
-    sums.iter().sum::<f32>() + rest
+    lanes.iter().sum::<f32>() + rest
+}
+
+fn dot(weights: &[f32], values: &[f32]) -> f32 {
+    let mut lanes = [0.0f32; LANES];
+    let (weight_chunks, weight_rest) = weights.as_chunks::<LANES>();
+    let (value_chunks, value_rest) = values.as_chunks::<LANES>();
+    for (w, v) in weight_chunks.iter().zip(value_chunks) {
+        for lane in 0..LANES {
+            lanes[lane] += w[lane] * v[lane];
+        }
+    }
+    let rest: f32 = weight_rest.iter().zip(value_rest).map(|(w, v)| w * v).sum();
+    lanes.iter().sum::<f32>() + rest
 }
 
 fn softmax(logits: &mut [f32]) {
@@ -213,7 +223,7 @@ impl PieceTable {
             .chunks_exact(state.len())
             .zip(&self.scales)
             .zip(&self.bias)
-            .map(|((row, scale), bias)| dot_quantized(row, state) * scale + bias)
+            .map(|((row, scale), bias)| dot_i8(row, state) * scale + bias)
             .collect()
     }
 }
@@ -358,7 +368,7 @@ impl NextWordModel {
             input_weights,
             recurrent_weights,
             gate_bias,
-            cache: Mutex::new(None),
+            cache: Mutex::new(VecDeque::with_capacity(CACHED_DISTRIBUTIONS)),
         })
     }
 
@@ -559,10 +569,14 @@ impl NextWordModel {
         let start = context.len().saturating_sub(MAX_CONTEXT_WORDS);
         let context = &context[start..];
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((cached, distribution)) = cache.as_ref()
-            && cached.as_slice() == context
+        if let Some(position) = cache
+            .iter()
+            .position(|(cached, _)| cached.as_slice() == context)
+            && let Some(entry) = cache.remove(position)
         {
-            return Arc::clone(distribution);
+            let distribution = Arc::clone(&entry.1);
+            cache.push_front(entry);
+            return distribution;
         }
         let mut hidden = vec![0.0; self.hidden];
         let mut cell = vec![0.0; self.hidden];
@@ -585,7 +599,8 @@ impl NextWordModel {
             state: hidden,
             endings: Mutex::default(),
         });
-        *cache = Some((context.to_vec(), Arc::clone(&distribution)));
+        cache.truncate(CACHED_DISTRIBUTIONS - 1);
+        cache.push_front((context.to_vec(), Arc::clone(&distribution)));
         distribution
     }
 }
