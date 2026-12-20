@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::dictionary::Language;
@@ -7,6 +7,8 @@ const MAGIC: &[u8; 8] = b"TSNWP1\0\0";
 const BOS_INDEX: usize = 1;
 const FIRST_WORD_INDEX: usize = 2;
 const MAX_CONTEXT_WORDS: usize = 12;
+const CACHED_DISTRIBUTIONS: usize = 8;
+const LANES: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub enum NeuralError {
@@ -29,7 +31,7 @@ pub struct NextWordModel {
     input_weights: Vec<f32>,
     recurrent_weights: Vec<f32>,
     gate_bias: Vec<f32>,
-    cache: Mutex<Option<(Vec<String>, Arc<Distribution>)>>,
+    cache: Mutex<VecDeque<(Vec<String>, Arc<Distribution>)>>,
 }
 
 #[derive(Debug)]
@@ -83,6 +85,36 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn dot_i8(row: &[i8], hidden: &[f32]) -> f32 {
+    let mut lanes = [0.0f32; LANES];
+    let (row_chunks, row_rest) = row.as_chunks::<LANES>();
+    let (hidden_chunks, hidden_rest) = hidden.as_chunks::<LANES>();
+    for (weights, values) in row_chunks.iter().zip(hidden_chunks) {
+        for lane in 0..LANES {
+            lanes[lane] += f32::from(weights[lane]) * values[lane];
+        }
+    }
+    let rest: f32 = row_rest
+        .iter()
+        .zip(hidden_rest)
+        .map(|(&w, &h)| f32::from(w) * h)
+        .sum();
+    lanes.iter().sum::<f32>() + rest
+}
+
+fn dot(weights: &[f32], values: &[f32]) -> f32 {
+    let mut lanes = [0.0f32; LANES];
+    let (weight_chunks, weight_rest) = weights.as_chunks::<LANES>();
+    let (value_chunks, value_rest) = values.as_chunks::<LANES>();
+    for (w, v) in weight_chunks.iter().zip(value_chunks) {
+        for lane in 0..LANES {
+            lanes[lane] += w[lane] * v[lane];
+        }
+    }
+    let rest: f32 = weight_rest.iter().zip(value_rest).map(|(w, v)| w * v).sum();
+    lanes.iter().sum::<f32>() + rest
+}
+
 fn sigmoid(value: f32) -> f32 {
     1.0 / (1.0 + (-value).exp())
 }
@@ -131,7 +163,7 @@ impl NextWordModel {
             input_weights,
             recurrent_weights,
             gate_bias,
-            cache: Mutex::new(None),
+            cache: Mutex::new(VecDeque::with_capacity(CACHED_DISTRIBUTIONS)),
         })
     }
 
@@ -180,12 +212,7 @@ impl NextWordModel {
         for (gate, value) in gates.iter_mut().enumerate() {
             let input_row = &self.input_weights[gate * size..(gate + 1) * size];
             let recurrent_row = &self.recurrent_weights[gate * size..(gate + 1) * size];
-            *value += input_row.iter().zip(input).map(|(w, x)| w * x).sum::<f32>()
-                + recurrent_row
-                    .iter()
-                    .zip(hidden.iter())
-                    .map(|(w, h)| w * h)
-                    .sum::<f32>();
+            *value += dot(input_row, input) + dot(recurrent_row, hidden);
         }
         for unit in 0..size {
             let input_gate = sigmoid(gates[unit]);
@@ -201,10 +228,14 @@ impl NextWordModel {
         let start = context.len().saturating_sub(MAX_CONTEXT_WORDS);
         let context = &context[start..];
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((cached, distribution)) = cache.as_ref()
-            && cached.as_slice() == context
+        if let Some(position) = cache
+            .iter()
+            .position(|(cached, _)| cached.as_slice() == context)
+            && let Some(entry) = cache.remove(position)
         {
-            return Arc::clone(distribution);
+            let distribution = Arc::clone(&entry.1);
+            cache.push_front(entry);
+            return distribution;
         }
         let size = self.hidden;
         let mut hidden = vec![0.0; size];
@@ -222,12 +253,7 @@ impl NextWordModel {
         let mut logits: Vec<f32> = (0..self.vocab.len())
             .map(|id| {
                 let row = &self.embedding[id * size..(id + 1) * size];
-                let dot: f32 = row
-                    .iter()
-                    .zip(&hidden)
-                    .map(|(&w, &h)| f32::from(w) * h)
-                    .sum();
-                dot * self.scales[id] + self.output_bias[id]
+                dot_i8(row, &hidden) * self.scales[id] + self.output_bias[id]
             })
             .collect();
         logits[0] = f32::NEG_INFINITY;
@@ -244,7 +270,8 @@ impl NextWordModel {
         let distribution = Arc::new(Distribution {
             probabilities: logits,
         });
-        *cache = Some((context.to_vec(), Arc::clone(&distribution)));
+        cache.truncate(CACHED_DISTRIBUTIONS - 1);
+        cache.push_front((context.to_vec(), Arc::clone(&distribution)));
         distribution
     }
 }

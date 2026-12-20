@@ -43,15 +43,19 @@ fn main() {
     } else {
         vec![Language::English]
     };
+    let phrase_min: Option<f64> = option("--phrase").and_then(|v| v.parse().ok());
     let predictor = Predictor::new(PredictorConfig {
         base_dictionary: true,
         languages,
         short_prefix_confidence: short,
         neural,
+        neural_phrase_min_probability: phrase_min
+            .unwrap_or(PredictorConfig::default().neural_phrase_min_probability),
         ..PredictorConfig::default()
     });
     let (mut positions, mut shown, mut correct) = (0, 0, 0);
     let (mut gaps, mut gap_shown, mut gap_correct) = (0, 0, 0);
+    let (mut phrases, mut phrase_words, mut phrase_words_correct, mut phrases_exact) = (0, 0, 0, 0);
     let texts: Vec<&str> = match &file_texts {
         Some(lines) => lines.iter().map(String::as_str).collect(),
         None if std::env::args().any(|arg| arg == "--az-text") => AZ_TEXTS.to_vec(),
@@ -63,6 +67,45 @@ fn main() {
                 continue;
             }
             let before = &text[..index];
+            if let Some(suggestion) = predictor.suggest(before)
+                && !suggestion.is_correction()
+                && suggestion.text.contains(' ')
+            {
+                let after = &text[index..];
+                let mut actual = after
+                    .split(|c: char| !c.is_alphabetic() && c != '\'')
+                    .filter(|word| !word.is_empty());
+                let mut expected = suggestion.text.split(' ');
+                let first = expected.next().unwrap_or("");
+                if actual.next() == Some(first) {
+                    phrases += 1;
+                    let mut all = true;
+                    for word in expected {
+                        phrase_words += 1;
+                        let ok = actual
+                            .next()
+                            .is_some_and(|actual| actual.eq_ignore_ascii_case(word));
+                        phrase_words_correct += usize::from(ok);
+                        all &= ok;
+                    }
+                    phrases_exact += usize::from(all);
+                    if verbose {
+                        let tail: String = before
+                            .chars()
+                            .rev()
+                            .take(24)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect();
+                        println!(
+                            "PHRASE {} {tail:>24} | {}",
+                            if all { "ok " } else { "bad" },
+                            suggestion.text
+                        );
+                    }
+                }
+            }
             if before.ends_with(' ') {
                 gaps += 1;
                 let next: String = text[index..]
@@ -119,6 +162,11 @@ fn main() {
         100.0 * shown as f64 / positions as f64,
         100.0 * correct as f64 / shown.max(1) as f64,
         100.0 * correct as f64 / positions as f64
+    );
+    println!(
+        "phrases (first word right): {phrases}, extra words {phrase_words}, extra correct {phrase_words_correct} ({:.0}%), whole phrase right {phrases_exact} ({:.0}%)",
+        100.0 * phrase_words_correct as f64 / phrase_words.max(1) as f64,
+        100.0 * phrases_exact as f64 / phrases.max(1) as f64
     );
     println!(
         "next word: positions {gaps}, shown {gap_shown}, correct {gap_correct} ({:.0}% of shown)",
