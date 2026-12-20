@@ -332,6 +332,9 @@ impl NextWordModel {
         {
             return Err(NeuralError::BadHeader);
         }
+        if word_count.saturating_add(suffix_count) > reader.bytes.len() / 2 {
+            return Err(NeuralError::Truncated);
+        }
         let names = reader.names(word_count)?;
         let suffix_names = reader.names(suffix_count)?;
         let words = reader.table(names, hidden, first_id)?;
@@ -658,7 +661,7 @@ mod tests {
         }
     }
 
-    fn subword_model() -> NextWordModel {
+    fn subword_model_bytes() -> Vec<u8> {
         let stems = ["<unk>", "<s>", "<num>", "kitab", "ev", "evdə", "kitabla"];
         let suffixes = ["", "da", "də", "lar", "ci", "r"];
         let hidden = 2usize;
@@ -677,7 +680,11 @@ mod tests {
         for index in 0..(8 * hidden * hidden + 4 * hidden + 2 * hidden * hidden + hidden) {
             bytes.extend((((index % 5) as f32 - 2.0) * 0.3).to_le_bytes());
         }
-        NextWordModel::parse(&bytes).unwrap()
+        bytes
+    }
+
+    fn subword_model() -> NextWordModel {
+        NextWordModel::parse(&subword_model_bytes()).unwrap()
     }
 
     fn spelled(model: &NextWordModel, word: &str) -> Option<(String, String)> {
@@ -757,6 +764,49 @@ mod tests {
         );
         assert_eq!(words("kitabd"), ["kitabda", "kitabdə"]);
         assert!(words("masa").is_empty());
+    }
+
+    #[test]
+    fn rejects_headers_that_claim_more_data_than_the_file_holds() {
+        let mut huge_vocabulary = WORD_MAGIC.to_vec();
+        huge_vocabulary.extend(u32::MAX.to_le_bytes());
+        huge_vocabulary.extend(1u32.to_le_bytes());
+        huge_vocabulary.extend([0u8; 64]);
+        assert!(matches!(
+            NextWordModel::parse(&huge_vocabulary),
+            Err(NeuralError::Truncated)
+        ));
+        let mut huge_hidden = WORD_MAGIC.to_vec();
+        huge_hidden.extend(3u32.to_le_bytes());
+        huge_hidden.extend(u32::MAX.to_le_bytes());
+        assert!(matches!(
+            NextWordModel::parse(&huge_hidden),
+            Err(NeuralError::BadHeader)
+        ));
+    }
+
+    #[test]
+    fn never_panics_on_truncated_or_mutated_files() {
+        for bytes in [tiny_model_bytes(), subword_model_bytes()] {
+            for end in 0..bytes.len() {
+                assert!(NextWordModel::parse(&bytes[..end]).is_err());
+            }
+            let mut state = 0x9e37_79b9_7f4a_7c15u64;
+            for _ in 0..2000 {
+                let mut mutated = bytes.clone();
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let index = (state as usize) % mutated.len();
+                mutated[index] = (state >> 32) as u8;
+                if let Ok(model) = NextWordModel::parse(&mutated) {
+                    let distribution = model.distribution(&["kitablar".to_owned()]);
+                    let _ = model.top_word(&distribution);
+                    let _ = model.completions(&distribution, "ki", 5);
+                    let _ = model.probability(&distribution, "evdə");
+                }
+            }
+        }
     }
 
     #[test]
