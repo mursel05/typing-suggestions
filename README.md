@@ -87,6 +87,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
+`cargo run --release -p engine --example typing_bench` measures load time, per-key latency and heap growth while typing English and Azerbaijani text; pass a key count for a longer run.
+
 `predictor` and `engine` are platform independent and tested on any OS. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Data
