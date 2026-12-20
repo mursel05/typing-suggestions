@@ -16,6 +16,7 @@ pub enum Input {
     Reset,
     Dismiss,
     Accept,
+    AcceptWord,
     Cycle,
     Forget,
 }
@@ -69,6 +70,11 @@ impl Session {
                 self.forget_suggestion();
                 return None;
             }
+            Input::AcceptWord => {
+                if let Some(accepted) = self.accept_word() {
+                    return Some(accepted);
+                }
+            }
             _ => {}
         }
         let mut injected = None;
@@ -101,7 +107,7 @@ impl Session {
             }
             Input::Dismiss => self.dismissed = true,
             Input::Cycle | Input::Forget => {}
-            Input::Accept => {
+            Input::Accept | Input::AcceptWord => {
                 if let Some(text) = self.suggestion.take() {
                     let erase = std::mem::take(&mut self.erase);
                     for _ in 0..erase {
@@ -238,6 +244,26 @@ impl Session {
         self.needs_context = true;
         self.dirty = true;
         self.refresh();
+    }
+
+    fn accept_word(&mut self) -> Option<Suggestion> {
+        if self.erase > 0 {
+            return None;
+        }
+        let text = self.suggestion.as_deref()?;
+        let (word, rest) = text.split_once(' ')?;
+        let word = format!("{word} ");
+        let rest = rest.to_owned();
+        self.buffer.push_str(&word);
+        self.trim_buffer();
+        self.seed_len = self.seed_len.min(self.buffer.len());
+        self.alternatives.clear();
+        self.alternative_index = 0;
+        self.suggestion = Some(rest);
+        Some(Suggestion {
+            text: word,
+            erase: 0,
+        })
     }
 
     fn forget_suggestion(&mut self) {
@@ -532,6 +558,51 @@ mod tests {
     }
 
     #[test]
+    fn accept_word_inserts_one_word_and_keeps_the_rest_of_the_phrase() {
+        let mut session = session_with(&["typing suggestions rock hard"; 3]);
+        type_text(&mut session, "typing sugg");
+        assert_eq!(session.suggestion(), Some("estions rock hard"));
+        let injected = session.handle(Input::AcceptWord);
+        assert_eq!(
+            injected,
+            Some(Suggestion {
+                text: "estions ".to_owned(),
+                erase: 0
+            })
+        );
+        assert_eq!(session.buffer(), "typing suggestions ");
+        assert_eq!(session.suggestion(), Some("rock hard"));
+        let injected = session.handle(Input::AcceptWord);
+        assert_eq!(
+            injected.map(|accepted| accepted.text).as_deref(),
+            Some("rock ")
+        );
+        assert_eq!(session.suggestion(), Some("hard"));
+        let injected = session.handle(Input::AcceptWord);
+        assert_eq!(
+            injected.map(|accepted| accepted.text).as_deref(),
+            Some("hard")
+        );
+        assert_eq!(session.buffer(), "typing suggestions rock hard");
+        assert_eq!(session.suggestion(), None);
+    }
+
+    #[test]
+    fn accept_word_on_a_correction_replaces_the_whole_word() {
+        let mut session = Session::new(
+            Predictor::new(PredictorConfig {
+                base_dictionary: true,
+                ..PredictorConfig::default()
+            }),
+            true,
+        );
+        type_text(&mut session, "the meetign");
+        let injected = session.handle(Input::AcceptWord).unwrap();
+        assert_eq!(injected.erase, 7);
+        assert_eq!(session.buffer(), "the meeting");
+    }
+
+    #[test]
     fn accept_without_suggestion_injects_nothing() {
         let mut session = session_with(&[]);
         type_text(&mut session, "abc");
@@ -622,6 +693,27 @@ mod tests {
         assert!(session.predictor().model().id("password").is_none());
         assert!(session.predictor().model().id("secret").is_none());
         assert!(!session.take_dirty());
+    }
+
+    #[test]
+    fn typed_card_numbers_pins_and_codes_are_never_learned() {
+        let mut session = session_with(&[]);
+        type_text(
+            &mut session,
+            "card 4111 1111 1111 1111 exp 12/29 cvv 737, pin 4821. \
+             call +994 50 123 45 67 or code 482913 iban AZ21NABZ00000000137010001944 ok",
+        );
+        session.handle(Input::Enter);
+        let model = session.predictor().model();
+        for word in ["card", "pin", "call", "code", "ok"] {
+            assert!(model.id(word).is_some(), "{word} should be learned");
+        }
+        let learned: Vec<&str> = model.words_by_count().into_iter().map(|(w, _)| w).collect();
+        for word in &learned {
+            let digits = word.chars().filter(char::is_ascii_digit).count();
+            assert!(digits <= 2, "{word} keeps too many digits");
+        }
+        assert!(!learned.iter().any(|word| word.contains("4111")));
     }
 
     #[test]

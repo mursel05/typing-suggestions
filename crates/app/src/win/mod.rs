@@ -13,6 +13,7 @@ mod overlay;
 mod settings;
 mod shared;
 mod tray;
+mod updater;
 
 use std::fs::{self, OpenOptions};
 use std::mem::size_of;
@@ -143,8 +144,15 @@ fn disable_power_throttling() {
 
 pub(crate) fn load_predictor(paths: &AppPaths, config: &Config) -> anyhow::Result<Predictor> {
     let sealer = sealer(config);
-    let predictor = Predictor::load_or_default(&paths.model, config.predictor_config(), &sealer)
-        .with_context(|| format!("failed to load model from {}", paths.model.display()))?;
+    let (predictor, unreadable) =
+        Predictor::load_or_recover(&paths.model, config.predictor_config(), &sealer)
+            .with_context(|| format!("failed to load model from {}", paths.model.display()))?;
+    if let Some(aside) = unreadable {
+        log::warn!(
+            "the learned model could not be read and was moved to {}; starting with an empty model",
+            aside.display()
+        );
+    }
     let stored_plain = fs::read(&paths.model).is_ok_and(|stored| !dpapi::is_sealed(&stored));
     if config.encrypt_model && stored_plain {
         predictor

@@ -103,6 +103,7 @@ pub struct Config {
     pub next_word_model: bool,
     pub never_suggest: Vec<String>,
     pub encrypt_model: bool,
+    pub check_for_updates: bool,
     pub blocked_apps: Vec<String>,
     pub max_phrase_words: usize,
     pub min_confidence: f64,
@@ -124,6 +125,7 @@ impl Default for Config {
             next_word_model: true,
             never_suggest: Vec::new(),
             encrypt_model: true,
+            check_for_updates: true,
             blocked_apps: DEFAULT_BLOCKED_APPS
                 .iter()
                 .map(|&app| app.to_owned())
@@ -155,7 +157,9 @@ impl Config {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(path, toml::to_string_pretty(self)?)?;
+        let temporary = path.with_extension("toml.tmp");
+        fs::write(&temporary, toml::to_string_pretty(self)?)?;
+        fs::rename(&temporary, path)?;
         Ok(())
     }
 
@@ -278,6 +282,29 @@ mod tests {
             }
         );
         assert_eq!(config.overlay.font_family, "Segoe UI");
+    }
+
+    #[test]
+    fn saves_atomically_and_never_overwrites_an_unreadable_file() {
+        let folder = std::env::temp_dir().join(format!("engine-config-{}", std::process::id()));
+        let path = folder.join("config.toml");
+        let mut config = Config::default();
+        config.set_blocked("secret-app.exe", true);
+        config.save(&path).unwrap();
+        assert!(!path.with_extension("toml.tmp").exists());
+        assert!(
+            Config::load_or_create(&path)
+                .unwrap()
+                .is_blocked("secret-app.exe")
+        );
+
+        fs::write(&path, "blocked_apps = [\"keepass.exe\"\nencrypt_model = ").unwrap();
+        assert!(matches!(
+            Config::load_or_create(&path),
+            Err(ConfigError::Parse(_))
+        ));
+        assert!(fs::read_to_string(&path).unwrap().contains("keepass.exe"));
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

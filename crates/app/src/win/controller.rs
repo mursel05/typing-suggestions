@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 
 use engine::predictor::Language;
 use engine::predictor::Predictor;
+use engine::update::{UpdateState, Version};
 use engine::{AppPaths, Config, Input, Session, Stats, app_name};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -31,16 +32,21 @@ use super::overlay::Overlay;
 use super::settings::{self, SettingsAction, SettingsValues};
 use super::shared::{WM_APP_CARET, WM_APP_INPUT, WM_APP_TRAY, shared};
 use super::tray::{self, MenuCommand, Tray};
+use super::updater::{self, Job, Outcome};
 
 const CLASS_NAME: PCWSTR = ipc::CONTROLLER_CLASS;
 const WM_APP_FOCUS: u32 = WM_APP + 3;
 const WM_APP_MENU: u32 = WM_APP + 5;
 const WM_APP_SETTINGS: u32 = WM_APP + 6;
 const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 7;
+const WM_APP_UPDATE: u32 = WM_APP + 8;
 const TIMER_REFRESH: usize = 1;
 const TIMER_SAVE: usize = 2;
 const TIMER_STATS: usize = 3;
-const TIMER_FOCUS_RETRY: usize = 4;
+const TIMER_UPDATE: usize = 4;
+const UPDATE_FIRST_CHECK_MS: u32 = 60 * 1000;
+const UPDATE_TIMER_MS: u32 = 6 * 60 * 60 * 1000;
+const TIMER_FOCUS_RETRY: usize = 5;
 const FOCUS_RETRY_DELAY_MS: u32 = 2 * 1000;
 const STATS_INTERVAL_MS: u32 = 30 * 1000;
 const REFRESH_DELAY_MS: u32 = 30;
@@ -69,6 +75,8 @@ struct App {
     no_caret_apps: HashSet<String>,
     last_app: Option<String>,
     stats: Stats,
+    update_state: UpdateState,
+    available_update: Option<Version>,
 }
 
 pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::Result<HWND> {
@@ -126,6 +134,11 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
     let mut session = Session::new(predictor, config.learn);
     session.set_predictor_config(config.predictor_config());
     let stats = Stats::load(&paths.stats);
+    let update_state = UpdateState::load(&paths.update_state);
+    let available_update = config
+        .check_for_updates
+        .then(|| update_state.newer_than_current())
+        .flatten();
     let app = App {
         hwnd,
         overlay: Overlay::create(&config.overlay)?,
@@ -141,12 +154,15 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
         no_caret_apps: HashSet::new(),
         last_app: None,
         stats,
+        update_state,
+        available_update,
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     shared().set_controller(hwnd);
     unsafe {
         SetTimer(Some(hwnd), TIMER_SAVE, SAVE_INTERVAL_MS, None);
         SetTimer(Some(hwnd), TIMER_STATS, STATS_INTERVAL_MS, None);
+        SetTimer(Some(hwnd), TIMER_UPDATE, UPDATE_FIRST_CHECK_MS, None);
         let _ = PostMessageW(Some(hwnd), WM_APP_FOCUS, WPARAM(0), LPARAM(0));
     }
     Ok(hwnd)
@@ -271,6 +287,10 @@ unsafe extern "system" fn controller_proc(
             with_app_or_defer(message, App::open_settings);
             LRESULT(0)
         }
+        WM_APP_UPDATE => {
+            with_app_or_defer(message, App::on_update);
+            LRESULT(0)
+        }
         WM_COPYDATA => match unsafe { ipc::decode(lparam) } {
             Some(request) => with_app(|app| app.serve(request)).map_or(LRESULT(0), ipc::reply),
             None => LRESULT(0),
@@ -292,6 +312,9 @@ unsafe extern "system" fn controller_proc(
                     diagnostics::log_hook_report();
                     with_app(|app| settings::update_stats(&app.stats_text()));
                 }
+                TIMER_UPDATE => {
+                    with_app(App::on_update_timer);
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -304,12 +327,14 @@ unsafe extern "system" fn controller_proc(
             LRESULT(0)
         }
         WM_APP_MENU => {
-            let menu_app = with_app_or_defer(message, |app| {
-                app.last_app
+            let menu_state = with_app_or_defer(message, |app| {
+                let toggle = app
+                    .last_app
                     .as_deref()
-                    .map(|path| (app_name(path).to_owned(), app.config.is_blocked(path)))
+                    .map(|path| (app_name(path).to_owned(), app.config.is_blocked(path)));
+                (toggle, app.update_label())
             });
-            if let Some(app) = menu_app {
+            if let Some((app, update)) = menu_state {
                 let paused = shared().paused.load(Ordering::Relaxed);
                 let toggle = app.as_ref().map(|(name, blocked)| tray::AppToggle {
                     name,
@@ -319,6 +344,7 @@ unsafe extern "system" fn controller_proc(
                     paused,
                     app: toggle,
                     autostart: autostart::is_enabled(),
+                    update: update.as_deref(),
                 };
                 if let Some(command) = tray::show_menu(hwnd, state)
                     && (command != MenuCommand::ResetModel || confirm_reset(hwnd))
@@ -570,6 +596,7 @@ impl App {
             typo_correction: self.config.typo_correction,
             encrypt_model: self.config.encrypt_model,
             autostart: autostart::is_enabled(),
+            check_for_updates: self.config.check_for_updates,
         }
     }
 
@@ -624,6 +651,12 @@ impl App {
         self.config.typo_correction = values.typo_correction;
         let encryption_changed = self.config.encrypt_model != values.encrypt_model;
         self.config.encrypt_model = values.encrypt_model;
+        self.config.check_for_updates = values.check_for_updates;
+        self.available_update = self
+            .config
+            .check_for_updates
+            .then(|| self.update_state.newer_than_current())
+            .flatten();
         if let Err(error) = self.config.save(&self.paths.config) {
             log::error!("failed to save settings: {error}");
         }
@@ -849,9 +882,114 @@ impl App {
                 }
                 Err(error) => log::error!("failed to reload settings: {error}"),
             },
+            MenuCommand::InstallUpdate => self.install_update(),
+            MenuCommand::CheckForUpdates => self.start_update_job(Job::Check { manual: true }),
             MenuCommand::Exit => {
                 self.hide();
                 let _ = unsafe { DestroyWindow(self.hwnd) };
+            }
+        }
+    }
+    fn notify(&self, title: &str, text: &str) {
+        self.tray
+            .notify(shared().paused.load(Ordering::Relaxed), title, text);
+    }
+
+    fn update_label(&self) -> Option<String> {
+        self.available_update.map(|version| {
+            if updater::installed_by_setup() {
+                format!("Install update {version}")
+            } else {
+                format!("Download update {version}...")
+            }
+        })
+    }
+
+    fn on_update_timer(&mut self) {
+        unsafe { SetTimer(Some(self.hwnd), TIMER_UPDATE, UPDATE_TIMER_MS, None) };
+        if self.config.check_for_updates && self.update_state.is_due(unix_seconds()) {
+            self.start_update_job(Job::Check { manual: false });
+        }
+    }
+
+    fn start_update_job(&mut self, job: Job) {
+        let started = updater::spawn(self.hwnd, WM_APP_UPDATE, job, self.paths.downloads.clone());
+        if !started && job != (Job::Check { manual: false }) {
+            self.notify("Typing Suggestions", "An update check is already running.");
+        }
+    }
+
+    fn install_update(&mut self) {
+        let Some(version) = self.available_update else {
+            return;
+        };
+        if !updater::installed_by_setup() {
+            let page = HSTRING::from(version.page_url());
+            unsafe {
+                ShellExecuteW(
+                    None,
+                    w!("open"),
+                    &page,
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                );
+            }
+            return;
+        }
+        self.notify(
+            "Downloading update",
+            &format!(
+                "Typing Suggestions {version} is downloading. It installs and restarts by itself."
+            ),
+        );
+        self.start_update_job(Job::Install { version });
+    }
+
+    fn on_update(&mut self) {
+        let Some(outcome) = updater::take_outcome() else {
+            return;
+        };
+        match outcome {
+            Outcome::Checked { latest, manual } => {
+                log::info!("latest release is {latest}");
+                self.update_state.record_check(unix_seconds(), latest);
+                if let Err(error) = self.update_state.save(&self.paths.update_state) {
+                    log::warn!("failed to save update state: {error}");
+                }
+                let newer = self.update_state.newer_than_current();
+                let newly_found = newer.is_some() && newer != self.available_update;
+                self.available_update = newer;
+                match newer {
+                    Some(version) if newly_found || manual => self.notify(
+                        "Update available",
+                        &format!(
+                            "Typing Suggestions {version} is available. Right-click the tray icon and choose Install update."
+                        ),
+                    ),
+                    None if manual => self.notify(
+                        "No update",
+                        &format!("You have the latest version ({}).", Version::current()),
+                    ),
+                    _ => {}
+                }
+            }
+            Outcome::Downloaded { version, installer } => {
+                log::info!(
+                    "verified the {version} installer at {}",
+                    installer.display()
+                );
+                self.persist();
+                if let Err(error) = updater::launch_installer(&installer) {
+                    log::error!("failed to start the installer: {error:#}");
+                    self.notify("Update failed", &format!("{error:#}"));
+                }
+            }
+            Outcome::Failed { job, error } => {
+                log::warn!("update job {job:?} failed: {error}");
+                if job != (Job::Check { manual: false }) {
+                    self.notify("Update failed", &error);
+                }
             }
         }
     }
