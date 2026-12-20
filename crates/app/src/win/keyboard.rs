@@ -186,7 +186,7 @@ fn handle_key(message: u32, info: &KBDLLHOOKSTRUCT) -> bool {
         state.push(Input::Forget);
         return true;
     }
-    if vk == VK_SPACE && is_cycle_chord(modifiers) {
+    if vk == VK_SPACE && is_control_chord(modifiers) {
         let cycling = LAST_CYCLE_SEQ.with(Cell::get) == state.current_seq();
         if state.suggestion_is_live() || state.offer_is_live() || cycling {
             SWALLOW_KEY_UP.with(|swallow| swallow.set(Some(vk.0)));
@@ -195,6 +195,12 @@ fn handle_key(message: u32, info: &KBDLLHOOKSTRUCT) -> bool {
             LAST_CYCLE_SEQ.with(|last| last.set(state.current_seq()));
             return true;
         }
+    }
+    if vk == VK_RIGHT && is_control_chord(modifiers) && state.suggestion_is_live() {
+        SWALLOW_KEY_UP.with(|swallow| swallow.set(Some(vk.0)));
+        state.mark_hidden();
+        state.push(Input::AcceptWord);
+        return true;
     }
     if vk == VK_TAB {
         if !modifiers.any() && state.suggestion_is_live() {
@@ -226,7 +232,7 @@ fn is_forget_chord(modifiers: Modifiers) -> bool {
     modifiers.shift && !modifiers.control && !modifiers.alt && !modifiers.win
 }
 
-fn is_cycle_chord(modifiers: Modifiers) -> bool {
+fn is_control_chord(modifiers: Modifiers) -> bool {
     modifiers.control && !modifiers.alt && !modifiers.shift && !modifiers.win
 }
 
