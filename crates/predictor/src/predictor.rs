@@ -2,8 +2,9 @@ use crate::tokenize::fold_case;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::dictionary::{BaseDictionary, CONTEXT_WORDS, Language, LanguageMix};
 use crate::lexicon::display_form;
@@ -41,6 +42,7 @@ pub struct PredictorConfig {
     pub sentence_opener_min_probability: f64,
     pub neural: bool,
     pub neural_next_word_min_probability: f64,
+    pub neural_phrase_min_probability: f64,
 }
 
 impl Default for PredictorConfig {
@@ -61,6 +63,7 @@ impl Default for PredictorConfig {
             sentence_opener_min_probability: 0.5,
             neural: true,
             neural_next_word_min_probability: 0.5,
+            neural_phrase_min_probability: 0.65,
         }
     }
 }
@@ -105,6 +108,8 @@ pub enum PersistError {
     Io(#[from] io::Error),
     #[error("model file is corrupt: {0}")]
     Codec(#[from] postcard::Error),
+    #[error("model file could not be decrypted: {0}")]
+    Unsealable(io::Error),
 }
 
 #[derive(Debug)]
@@ -255,8 +260,26 @@ impl Predictor {
         config: PredictorConfig,
         sealer: &dyn Sealer,
     ) -> Result<Self, PersistError> {
-        let bytes = sealer.open(fs::read(path)?)?;
+        let bytes = sealer
+            .open(fs::read(path)?)
+            .map_err(PersistError::Unsealable)?;
         Ok(Self::with_model(Model::from_bytes(&bytes)?, config))
+    }
+
+    pub fn load_or_recover(
+        path: &Path,
+        config: PredictorConfig,
+        sealer: &dyn Sealer,
+    ) -> Result<(Self, Option<PathBuf>), PersistError> {
+        match Self::load_or_default(path, config.clone(), sealer) {
+            Ok(predictor) => Ok((predictor, None)),
+            Err(PersistError::Codec(_) | PersistError::Unsealable(_)) => {
+                let aside = unreadable_copy_path(path);
+                fs::rename(path, &aside)?;
+                Ok((Self::new(config), Some(aside)))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn load_or_default(
@@ -298,24 +321,29 @@ impl Predictor {
             } else {
                 return None;
             };
-            let Some(first) = self.next_word(ids, min_probability) else {
-                let mut text = self.neural_next_word(before_caret)?;
-                if context.after_sentence_end {
-                    text = self.capitalize(&text);
+            let prior = self.prior(before_caret, "");
+            let (id, key, mut text) = match self.next_word(ids, min_probability) {
+                Some(first) => (
+                    Some(first),
+                    self.model.key(first).to_owned(),
+                    self.model.display(first).to_owned(),
+                ),
+                None => {
+                    let (key, display) = self.neural_next_word(&prior)?;
+                    (self.model.id(&key), key, display)
                 }
-                return Some(Suggestion::append(text));
             };
-            let mut text = self.model.display(first).to_owned();
             if context.after_sentence_end {
                 text = self.capitalize(&text);
             }
-            self.extend_phrase(&mut text, ids.second, first, false);
+            let words = self.sentence_keys(before_caret, &key);
+            self.extend_phrase(&mut text, ids.second, id, words, &prior, false);
             return Some(Suggestion::append(text));
         }
 
         let previous = context.previous.last().map(|word| fold_case(word));
         let prior = self.prior(before_caret, context.partial);
-        let Some((word, suffix)) =
+        let Some((word, key, suffix)) =
             self.complete_word(context.partial, ids, previous.as_deref(), &prior)
         else {
             let likely_name = !context.previous.is_empty()
@@ -339,9 +367,16 @@ impl Predictor {
             });
         };
         let mut text = suffix;
-        if let Some(word) = word {
-            self.extend_phrase(&mut text, ids.second, word, is_shouting(context.partial));
-        }
+        let head = &before_caret[..before_caret.len() - context.partial.len()];
+        let words = self.sentence_keys(head, &key);
+        self.extend_phrase(
+            &mut text,
+            ids.second,
+            word,
+            words,
+            &prior,
+            is_shouting(context.partial),
+        );
         Some(Suggestion::append(text))
     }
 
@@ -433,21 +468,38 @@ impl Predictor {
                 .any(|id| self.model.count(id) >= self.config.min_word_count)
     }
 
-    fn neural_next_word(&self, before_caret: &str) -> Option<String> {
-        let prior = self.prior(before_caret, "");
+    fn neural_next_word(&self, prior: &Prior) -> Option<(String, String)> {
         let neural = prior.neural.first()?;
-        let (id, probability) = neural.distribution.top()?;
-        let key = neural.model.word(id);
-        if f64::from(probability) < self.config.neural_next_word_min_probability
-            || self.suppressed.contains(key)
-        {
+        self.neural_top(
+            neural.model,
+            &neural.distribution,
+            self.config.neural_next_word_min_probability,
+        )
+    }
+
+    fn neural_top(
+        &self,
+        model: &NextWordModel,
+        distribution: &Distribution,
+        min_probability: f64,
+    ) -> Option<(String, String)> {
+        let (key, probability) = model.top_word(distribution)?;
+        if f64::from(probability) < min_probability || self.suppressed.contains(&key) {
             return None;
         }
-        let display = match self.model.id(key) {
+        let display = match self.model.id(&key) {
             Some(id) if self.model.has_forms(id) => self.model.display(id).to_owned(),
-            _ => display_form(key),
+            _ => display_form(&key),
         };
-        Some(display)
+        Some((key, display))
+    }
+
+    fn sentence_keys(&self, head: &str, completed: &str) -> Vec<String> {
+        sentence_words(head)
+            .into_iter()
+            .map(fold_case)
+            .chain(std::iter::once(completed.to_owned()))
+            .collect()
     }
 
     fn prior(&self, before_caret: &str, partial: &str) -> Prior {
@@ -618,7 +670,7 @@ impl Predictor {
         ids: ContextIds,
         previous: Option<&str>,
         prior: &Prior,
-    ) -> Option<(Option<WordId>, String)> {
+    ) -> Option<(Option<WordId>, String, String)> {
         let prefix = fold_case(partial);
         let prefix_chars = prefix.chars().count();
         let Ranking { ranked, total } = self.rank_completions(&prefix, ids, previous, prior);
@@ -633,7 +685,11 @@ impl Predictor {
         if total <= 0.0 || best.score / total < required {
             return None;
         }
-        Some((best.id, self.suffix(partial, &prefix, &best.key, best.id)))
+        Some((
+            best.id,
+            best.key.clone(),
+            self.suffix(partial, &prefix, &best.key, best.id),
+        ))
     }
 
     pub fn alternatives(&self, before_caret: &str, limit: usize) -> Vec<String> {
@@ -700,29 +756,55 @@ impl Predictor {
         &self,
         text: &mut String,
         previous: Option<WordId>,
-        last: WordId,
+        last: Option<WordId>,
+        mut words: Vec<String>,
+        prior: &Prior,
         uppercase: bool,
     ) {
         let mut ids = ContextIds {
             first: previous,
-            second: Some(last),
+            second: last,
         };
+        let neural = prior.neural.first().map(|neural| neural.model);
         for _ in 0..self.config.max_phrase_words {
-            let Some(next) = self.next_word(ids, self.config.phrase_min_probability) else {
+            let Some((id, key, display)) = self.next_phrase_word(ids, &words, neural) else {
                 break;
             };
             text.push(' ');
-            let display = self.model.display(next);
             if uppercase {
                 text.push_str(&display.to_uppercase());
             } else {
-                text.push_str(display);
+                text.push_str(&display);
             }
             ids = ContextIds {
                 first: ids.second,
-                second: Some(next),
+                second: id,
             };
+            words.push(key);
         }
+    }
+
+    fn next_phrase_word(
+        &self,
+        ids: ContextIds,
+        words: &[String],
+        neural: Option<&NextWordModel>,
+    ) -> Option<(Option<WordId>, String, String)> {
+        if let Some(next) = self.next_word(ids, self.config.phrase_min_probability) {
+            return Some((
+                Some(next),
+                self.model.key(next).to_owned(),
+                self.model.display(next).to_owned(),
+            ));
+        }
+        let model = neural?;
+        let distribution = model.distribution(words);
+        let (key, display) = self.neural_top(
+            model,
+            &distribution,
+            self.config.neural_phrase_min_probability,
+        )?;
+        Some((self.model.id(&key), key, display))
     }
 }
 
@@ -773,6 +855,16 @@ fn capitalize_with(word: &str, dotted_i: bool) -> String {
 fn is_shouting(partial: &str) -> bool {
     let letters: Vec<char> = partial.chars().filter(|c| c.is_alphabetic()).collect();
     letters.len() >= 2 && letters.iter().all(|c| c.is_uppercase())
+}
+
+fn unreadable_copy_path(path: &Path) -> PathBuf {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let stem = path
+        .file_stem()
+        .map_or_else(|| "model".into(), |stem| stem.to_string_lossy());
+    path.with_file_name(format!("{stem}.unreadable-{stamp}.bin"))
 }
 
 #[cfg(test)]
@@ -1107,6 +1199,52 @@ mod tests {
         assert_eq!(suggest(&restored, "persi"), Some("stence works".into()));
     }
 
+    #[test]
+    fn moves_a_corrupt_model_aside_and_starts_fresh() {
+        let folder = std::env::temp_dir().join(format!("predictor-recover-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("model.bin");
+        std::fs::write(&path, [0xff; 32]).unwrap();
+        assert!(matches!(
+            Predictor::load(&path, PredictorConfig::default(), &Plain),
+            Err(PersistError::Codec(_))
+        ));
+        let (predictor, aside) =
+            Predictor::load_or_recover(&path, PredictorConfig::default(), &Plain).unwrap();
+        let aside = aside.expect("the corrupt file is kept for the user");
+        assert_eq!(predictor.model().vocabulary_size(), 0);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&aside).unwrap(), vec![0xff; 32]);
+
+        let (_, untouched) =
+            Predictor::load_or_recover(&path, PredictorConfig::default(), &Plain).unwrap();
+        assert!(untouched.is_none());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn moves_a_model_that_cannot_be_decrypted_aside() {
+        struct Refuses;
+        impl Sealer for Refuses {
+            fn seal(&self, plain: Vec<u8>) -> io::Result<Vec<u8>> {
+                Ok(plain)
+            }
+            fn open(&self, _: Vec<u8>) -> io::Result<Vec<u8>> {
+                Err(io::Error::other("wrong user"))
+            }
+        }
+        let folder = std::env::temp_dir().join(format!("predictor-unseal-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("model.bin");
+        trained(&["kept words"; 3]).save(&path, &Plain).unwrap();
+        let (_, aside) =
+            Predictor::load_or_recover(&path, PredictorConfig::default(), &Refuses).unwrap();
+        let aside = aside.unwrap();
+        let restored = Predictor::load(&aside, PredictorConfig::default(), &Plain).unwrap();
+        assert!(restored.model().vocabulary_size() > 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
     fn with_dictionary() -> Predictor {
         Predictor::new(PredictorConfig {
             base_dictionary: true,
@@ -1138,6 +1276,45 @@ mod tests {
             ..PredictorConfig::default()
         });
         assert_eq!(suggest(&without, "Thank "), None);
+    }
+
+    #[test]
+    fn built_in_next_word_model_extends_completions_into_phrases() {
+        let predictor = with_dictionary();
+        assert_eq!(suggest(&predictor, "My na").as_deref(), Some("me is"));
+        assert_eq!(
+            suggest(&predictor, "I am looking forw").as_deref(),
+            Some("ard to")
+        );
+        assert_eq!(suggest(&predictor, "Thank ").as_deref(), Some("you for"));
+    }
+
+    #[test]
+    fn phrase_words_need_high_confidence_and_can_be_turned_off() {
+        let strict = Predictor::new(PredictorConfig {
+            base_dictionary: true,
+            neural_phrase_min_probability: 0.99,
+            ..PredictorConfig::default()
+        });
+        assert_eq!(suggest(&strict, "My na").as_deref(), Some("me"));
+        let single = Predictor::new(PredictorConfig {
+            base_dictionary: true,
+            max_phrase_words: 0,
+            ..PredictorConfig::default()
+        });
+        assert_eq!(suggest(&single, "Thank ").as_deref(), Some("you"));
+    }
+
+    #[test]
+    fn learned_phrases_continue_after_dictionary_words() {
+        let mut predictor = with_dictionary();
+        for _ in 0..4 {
+            predictor.learn("the quarterly report deadline");
+        }
+        assert_eq!(
+            suggest(&predictor, "send the quarter").as_deref(),
+            Some("ly report deadline")
+        );
     }
 
     #[test]

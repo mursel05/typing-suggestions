@@ -1,6 +1,6 @@
 # Typing Suggestions
 
-Copilot-style inline word and phrase suggestions in every Windows app. Type, see gray ghost text after the caret, press **Tab** to accept, **Ctrl+Space** to see the next of up to 3 candidates (or to ask for one mid-word when none is shown), **Esc** to dismiss, or **Shift+Esc** to forget the suggested word for good. Fully offline: a personal n-gram model learns from what you type and never leaves your machine.
+Copilot-style inline word and phrase suggestions in every Windows app. Type, see gray ghost text after the caret, press **Tab** to accept all of it, **Ctrl+Right** to accept just the next word of a multi-word phrase, **Ctrl+Space** to see the next of up to 3 candidates (or to ask for one mid-word when none is shown), **Esc** to dismiss, or **Shift+Esc** to forget the suggested word for good. Fully offline: a personal n-gram model learns from what you type and never leaves your machine. The only network request is an optional once-a-day check for new versions on GitHub (see [Updates](#updates)).
 
 ## Install
 
@@ -29,7 +29,7 @@ To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matc
 
 ## Teach it your vocabulary
 
-Common English and Azerbaijani words complete out of the box from built-in 30k-word dictionaries, and small built-in neural next-word models (like a phone keyboard's) rank words by the whole sentence so far; the language of the words you just typed decides which list weighs more. Your own words and phrases are learned as you type and take priority.
+Common English and Azerbaijani words complete out of the box from built-in 30k-word dictionaries, and small built-in neural next-word models (like a phone keyboard's) rank words by the whole sentence so far; the language of the words you just typed decides which list weighs more. When the next words are very likely ("My na" → `me is`, "looking forw" → `ard to`), the ghost text continues into a short phrase. Your own words and phrases are learned as you type and take priority.
 
 Emails, links, @handles, file paths and versions are learned as one word, so after you type `you@example.com` twice it is suggested after a few letters like any other word, and Tab inserts all of it. Long digit runs (6 or more digits, such as card numbers, IBANs, phone numbers and one-time codes) are never learned.
 
@@ -41,6 +41,7 @@ tsg train notes.txt emails.txt                      # learn from your own writin
 tsg forget teh wrongword                            # remove and never suggest again
 tsg stats                                           # model size and file locations
 tsg settings                                        # open the settings window
+tsg update                                          # install the newest release (--check only looks)
 tsg help
 ```
 
@@ -58,10 +59,11 @@ tsg help
 | `typo_correction` | `true` | Offer the corrected word (shown as `→ word`) when what you typed matches no known word; Tab replaces it |
 | `never_suggest` | `[]` | Words never to suggest (Shift+Esc adds to this) |
 | `encrypt_model` | `true` | Encrypt the learned model with Windows DPAPI (readable only by your Windows account) |
+| `check_for_updates` | `true` | Look for a new release on GitHub once a day |
 | `next_word_model` | `true` | Use the built-in English next-word model |
 | `languages` | `["en", "az"]` | Base dictionaries to use |
 | `blocked_apps` | password managers, terminals, IDEs, RDP | Executables where it stays off |
-| `max_phrase_words` | `3` | Extra words appended after a completion |
+| `max_phrase_words` | `3` | Extra words appended after a completion or next word when the model is confident (`0` = single words only) |
 | `min_confidence` | `0.25` | How sure the model must be before showing a completion |
 | `short_prefix_confidence` | `0.45` | Stricter bar when only 2-3 letters are typed (nothing is suggested after 1 letter) |
 | `min_word_count` | `2` | Times a word must be seen before it is suggested |
@@ -69,6 +71,14 @@ tsg help
 | `overlay.font_family` / `color` / `opacity` / `font_scale` | `Segoe UI`, `#8c8c8c`, `230`, `0.8` | Ghost text look |
 
 The model is stored at `%LOCALAPPDATA%\typing-suggestions\model.bin` (encrypted with DPAPI), the log and usage stats next to it.
+
+## Updates
+
+Once a day (first check a minute after start) the app asks GitHub which release is the latest. When a newer one exists, a tray notification appears and the tray menu shows **Install update**. Choosing it downloads the installer, checks it against the release's `SHA256SUMS.txt`, and runs it silently; the installer closes the app, keeps your settings, learned words and task choices, and starts it again. **Check for updates** in the tray menu checks on demand. A copy run from the portable zip only links to the release page.
+
+What is sent: a plain HTTPS `GET` to `github.com` (and GitHub's download hosts for the installer), with the user agent `typing-suggestions/<version>`. No cookies, no typing data, no model, no settings. The network code lives in one file, `crates/app/src/win/updater.rs`, and a CI test fails if any other file uses network APIs or if that file references typing data. Turn it off with **Check GitHub for new versions once a day** in Settings or `check_for_updates = false`.
+
+The checksum guards against corrupted or swapped downloads, not against someone who controls the GitHub repository; the installer is not code-signed yet.
 
 ## Development
 
