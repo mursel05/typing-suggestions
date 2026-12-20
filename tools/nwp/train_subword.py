@@ -2,6 +2,7 @@ import argparse
 import math
 import random
 import struct
+import sys
 import time
 from collections import Counter
 from pathlib import Path
@@ -136,7 +137,8 @@ def main():
     if args.threads:
         torch.set_num_threads(args.threads)
 
-    corpus = sample(sentences(args.corpus, None, None), args.max_sentences)
+    stream = (list(map(sys.intern, words)) for words in sentences(args.corpus, None, None))
+    corpus = sample(stream, args.max_sentences)
     random.shuffle(corpus)
     counts = Counter(word for sentence in corpus for word in sentence)
     segmenter = learn(counts, args.stems, args.suffixes, args.min_count)
