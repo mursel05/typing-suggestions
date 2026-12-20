@@ -17,6 +17,7 @@ const SHORT_PREFIX_CHARS: usize = 3;
 const MIN_PREFIX_CHARS: usize = 2;
 const TYPO_MIN_PREFIX_CHARS: usize = 4;
 const NEURAL_WEIGHT: f64 = 0.8;
+const NEURAL_COMPLETIONS: usize = 16;
 const NEURAL_MIN_LANGUAGE_WEIGHT: f64 = 0.5;
 const TYPO_SCAN_PER_VARIANT: usize = 256;
 const TYPO_MIN_SHARE: f64 = 0.5;
@@ -414,7 +415,10 @@ impl Predictor {
         let key = fold_case(word);
         let dotted_i = self.config.base_dictionary
             && self.config.languages.contains(&Language::Azerbaijani)
-            && Language::Azerbaijani.lexicon().contains(&key)
+            && (Language::Azerbaijani.lexicon().contains(&key)
+                || self.neural.iter().any(|(language, model)| {
+                    *language == Language::Azerbaijani && model.covers(&key)
+                }))
             && !Language::English.lexicon().contains(&key);
         capitalize_with(word, dotted_i)
     }
@@ -436,16 +440,15 @@ impl Predictor {
     fn neural_next_word(&self, before_caret: &str) -> Option<String> {
         let prior = self.prior(before_caret, "");
         let neural = prior.neural.first()?;
-        let (id, probability) = neural.distribution.top()?;
-        let key = neural.model.word(id);
+        let (key, probability) = neural.model.top_word(&neural.distribution)?;
         if f64::from(probability) < self.config.neural_next_word_min_probability
-            || self.suppressed.contains(key)
+            || self.suppressed.contains(&key)
         {
             return None;
         }
-        let display = match self.model.id(key) {
+        let display = match self.model.id(&key) {
             Some(id) if self.model.has_forms(id) => self.model.display(id).to_owned(),
-            _ => display_form(key),
+            _ => display_form(&key),
         };
         Some(display)
     }
@@ -594,6 +597,18 @@ impl Predictor {
             );
         }
 
+        let generated: HashSet<String> = prior
+            .neural
+            .iter()
+            .flat_map(|neural| {
+                neural
+                    .model
+                    .completions(&neural.distribution, prefix, NEURAL_COMPLETIONS)
+            })
+            .map(|(word, _)| word)
+            .collect();
+        candidates.extend(generated.iter().cloned());
+
         let mut total = 0.0;
         let mut ranked: Vec<RankedCompletion> = Vec::new();
         for key in candidates {
@@ -604,7 +619,7 @@ impl Predictor {
             let score = self.score(ids, &key, id, previous, prior);
             total += score;
             let long_enough = key.chars().count() >= prefix_chars + self.config.min_suffix_chars;
-            if long_enough && self.is_known(&key, id) {
+            if long_enough && (self.is_known(&key, id) || generated.contains(&key)) {
                 ranked.push(RankedCompletion { key, id, score });
             }
         }
