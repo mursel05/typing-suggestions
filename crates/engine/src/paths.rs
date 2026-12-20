@@ -14,6 +14,8 @@ pub struct AppPaths {
     pub model: PathBuf,
     pub log: PathBuf,
     pub stats: PathBuf,
+    pub update_state: PathBuf,
+    pub downloads: PathBuf,
 }
 
 impl AppPaths {
@@ -29,6 +31,8 @@ impl AppPaths {
             model: data_dir.join("model.bin"),
             log: data_dir.join("typing-suggestions.log"),
             stats: data_dir.join("stats.toml"),
+            update_state: data_dir.join("update.toml"),
+            downloads: data_dir.join("updates"),
         })
     }
 }

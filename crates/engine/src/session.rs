@@ -696,6 +696,27 @@ mod tests {
     }
 
     #[test]
+    fn typed_card_numbers_pins_and_codes_are_never_learned() {
+        let mut session = session_with(&[]);
+        type_text(
+            &mut session,
+            "card 4111 1111 1111 1111 exp 12/29 cvv 737, pin 4821. \
+             call +994 50 123 45 67 or code 482913 iban AZ21NABZ00000000137010001944 ok",
+        );
+        session.handle(Input::Enter);
+        let model = session.predictor().model();
+        for word in ["card", "pin", "call", "code", "ok"] {
+            assert!(model.id(word).is_some(), "{word} should be learned");
+        }
+        let learned: Vec<&str> = model.words_by_count().into_iter().map(|(w, _)| w).collect();
+        for word in &learned {
+            let digits = word.chars().filter(char::is_ascii_digit).count();
+            assert!(digits <= 2, "{word} keeps too many digits");
+        }
+        assert!(!learned.iter().any(|word| word.contains("4111")));
+    }
+
+    #[test]
     fn learning_disabled_keeps_model_unchanged() {
         let mut session = session_with(&[]);
         session.set_learning(false);

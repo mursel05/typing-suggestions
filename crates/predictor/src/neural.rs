@@ -130,6 +130,9 @@ impl NextWordModel {
         if vocab_size <= FIRST_WORD_INDEX || hidden == 0 || hidden > 4096 {
             return Err(NeuralError::BadHeader);
         }
+        if vocab_size > reader.bytes.len() / 2 {
+            return Err(NeuralError::Truncated);
+        }
         let mut vocab = Vec::with_capacity(vocab_size);
         for _ in 0..vocab_size {
             let length = reader.u16()? as usize;
@@ -322,6 +325,45 @@ mod tests {
         assert!(model.probability(&distribution, "<s>").is_none());
         let again = model.distribution(&["hello".to_owned()]);
         assert!(Arc::ptr_eq(&distribution, &again));
+    }
+
+    #[test]
+    fn rejects_headers_that_claim_more_data_than_the_file_holds() {
+        let mut huge_vocabulary = MAGIC.to_vec();
+        huge_vocabulary.extend(u32::MAX.to_le_bytes());
+        huge_vocabulary.extend(1u32.to_le_bytes());
+        huge_vocabulary.extend([0u8; 64]);
+        assert!(matches!(
+            NextWordModel::parse(&huge_vocabulary),
+            Err(NeuralError::Truncated)
+        ));
+        let mut huge_hidden = MAGIC.to_vec();
+        huge_hidden.extend(3u32.to_le_bytes());
+        huge_hidden.extend(u32::MAX.to_le_bytes());
+        assert!(matches!(
+            NextWordModel::parse(&huge_hidden),
+            Err(NeuralError::BadHeader)
+        ));
+    }
+
+    #[test]
+    fn never_panics_on_truncated_or_mutated_files() {
+        let bytes = tiny_model_bytes();
+        for end in 0..bytes.len() {
+            assert!(NextWordModel::parse(&bytes[..end]).is_err());
+        }
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..2000 {
+            let mut mutated = bytes.clone();
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let index = (state as usize) % mutated.len();
+            mutated[index] = (state >> 32) as u8;
+            if let Ok(model) = NextWordModel::parse(&mutated) {
+                let _ = model.distribution(&["hello".to_owned()]);
+            }
+        }
     }
 
     #[test]
