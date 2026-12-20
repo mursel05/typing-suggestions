@@ -13,6 +13,7 @@ mod overlay;
 mod settings;
 mod shared;
 mod tray;
+mod updater;
 
 use std::fs::{self, OpenOptions};
 use std::mem::size_of;

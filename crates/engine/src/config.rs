@@ -103,6 +103,7 @@ pub struct Config {
     pub next_word_model: bool,
     pub never_suggest: Vec<String>,
     pub encrypt_model: bool,
+    pub check_for_updates: bool,
     pub blocked_apps: Vec<String>,
     pub max_phrase_words: usize,
     pub min_confidence: f64,
@@ -124,6 +125,7 @@ impl Default for Config {
             next_word_model: true,
             never_suggest: Vec::new(),
             encrypt_model: true,
+            check_for_updates: true,
             blocked_apps: DEFAULT_BLOCKED_APPS
                 .iter()
                 .map(|&app| app.to_owned())
