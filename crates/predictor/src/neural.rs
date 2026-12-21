@@ -17,7 +17,7 @@ const MAX_SUFFIX_CHARS: usize = 14;
 const MAX_CONTEXT_WORDS: usize = 12;
 const MAX_EXPANDED_STEMS: usize = 64;
 const MAX_COMPLETED_STEMS: usize = 24;
-const MIN_EXPANDED_STEM_PROBABILITY: f32 = 1e-6;
+const MIN_EXPANDED_STEM_PROBABILITY: f32 = 1e-5;
 const CACHED_DISTRIBUTIONS: usize = 8;
 const LANES: usize = 8;
 
@@ -514,12 +514,21 @@ impl NextWordModel {
             let &id = self.words.index.get(stem)?;
             Some((id, distribution.probabilities[id], rest))
         });
-        let mut found: Vec<(Pieces, f32)> = Vec::new();
-        for (stem, probability, rest) in longer
+        let mut stems: Vec<(usize, f32, &str)> = longer
             .into_iter()
             .map(|(id, probability)| (id, probability, ""))
             .chain(shorter)
-        {
+            .collect();
+        stems.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut found: Vec<(Pieces, f32)> = Vec::new();
+        for (stem, probability, rest) in stems {
+            if found.len() >= limit {
+                found.select_nth_unstable_by(limit - 1, descending);
+                found.truncate(limit);
+                if found[limit - 1].1 >= probability {
+                    break;
+                }
+            }
             let suffixes = self.suffix_probabilities(endings, distribution, stem);
             found.extend(
                 endings

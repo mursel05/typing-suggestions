@@ -19,7 +19,15 @@ fn option(name: &str) -> Option<String> {
     args.get(position + 1).cloned()
 }
 
+fn timed<T>(latencies: &mut Vec<std::time::Duration>, run: impl FnOnce() -> T) -> T {
+    let started = std::time::Instant::now();
+    let result = run();
+    latencies.push(started.elapsed());
+    result
+}
+
 fn main() {
+    let mut latencies = Vec::new();
     let short: f64 = std::env::args()
         .nth(1)
         .and_then(|v| v.parse().ok())
@@ -67,7 +75,7 @@ fn main() {
                 continue;
             }
             let before = &text[..index];
-            if let Some(suggestion) = predictor.suggest(before)
+            if let Some(suggestion) = timed(&mut latencies, || predictor.suggest(before))
                 && !suggestion.is_correction()
                 && suggestion.text.contains(' ')
             {
@@ -112,7 +120,7 @@ fn main() {
                     .chars()
                     .take_while(|c| c.is_alphabetic())
                     .collect();
-                if let Some(suggestion) = predictor.suggest(before) {
+                if let Some(suggestion) = timed(&mut latencies, || predictor.suggest(before)) {
                     gap_shown += 1;
                     let first = suggestion.text.split(' ').next().unwrap_or("");
                     gap_correct += usize::from(first == next);
@@ -138,7 +146,7 @@ fn main() {
                 .chars()
                 .take_while(|c| c.is_alphabetic())
                 .collect();
-            if let Some(suggestion) = predictor.suggest(before) {
+            if let Some(suggestion) = timed(&mut latencies, || predictor.suggest(before)) {
                 shown += 1;
                 let first = suggestion.text.split(' ').next().unwrap_or("");
                 let ok = first == rest;
@@ -171,5 +179,13 @@ fn main() {
     println!(
         "next word: positions {gaps}, shown {gap_shown}, correct {gap_correct} ({:.0}% of shown)",
         100.0 * gap_correct as f64 / gap_shown.max(1) as f64
+    );
+    latencies.sort_unstable();
+    let at = |share: f64| latencies[((latencies.len() - 1) as f64 * share) as usize];
+    println!(
+        "latency: median {:.2?}, p99 {:.2?}, max {:.2?}",
+        at(0.5),
+        at(0.99),
+        at(1.0)
     );
 }
