@@ -25,9 +25,9 @@ cargo build --release
 
 Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, start with Windows, export or reset what it has learned, open settings (switches and usage stats), reload settings or exit.
 
-To build the installer locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run `ISCC /DAppVersion=0.3.0 installer\typing-suggestions.iss` after the release build; it writes `dist\typing-suggestions-v0.3.0-setup.exe`.
+To build the installer locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run `ISCC /DAppVersion=0.4.0 installer\typing-suggestions.iss` after the release build; it writes `dist\typing-suggestions-v0.4.0-setup.exe`.
 
-To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matching tag (`git tag v0.3.0 && git push origin v0.3.0`). CI builds, tests and attaches the installer, the zip and `SHA256SUMS.txt` to a draft release that you publish from GitHub.
+To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matching tag (`git tag v0.4.0 && git push origin v0.4.0`). CI builds, tests and attaches the installer, the zip and `SHA256SUMS.txt` to a draft release that you publish from GitHub.
 
 ## Teach it your vocabulary
 
