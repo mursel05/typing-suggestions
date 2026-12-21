@@ -96,3 +96,7 @@ cargo clippy --workspace --all-targets
 ## Data
 
 The English base dictionary is derived from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) (CC BY-SA 4.0) and the Azerbaijani one from [LocalDoc/azerbaijani_words_frequency](https://huggingface.co/datasets/LocalDoc/azerbaijani_words_frequency) (MIT); see [crates/predictor/data/README.md](crates/predictor/data/README.md).
+
+## License
+
+The code is released under the [MIT License](LICENSE). The bundled word lists and next-word models come from third-party sources under their own licenses (CC BY-SA 4.0, CC BY 2.0 FR and MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
