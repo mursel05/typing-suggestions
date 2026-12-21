@@ -46,6 +46,8 @@ const TIMER_STATS: usize = 3;
 const TIMER_UPDATE: usize = 4;
 const UPDATE_FIRST_CHECK_MS: u32 = 60 * 1000;
 const UPDATE_TIMER_MS: u32 = 6 * 60 * 60 * 1000;
+const TIMER_FOCUS_RETRY: usize = 5;
+const FOCUS_RETRY_DELAY_MS: u32 = 2 * 1000;
 const STATS_INTERVAL_MS: u32 = 30 * 1000;
 const REFRESH_DELAY_MS: u32 = 30;
 const CONTEXT_CHARS: i32 = 400;
@@ -305,6 +307,7 @@ unsafe extern "system" fn controller_proc(
                 TIMER_SAVE => {
                     with_app(|app| diagnostics::timed("model save", || app.persist()));
                 }
+                TIMER_FOCUS_RETRY => repost(hwnd, WM_APP_FOCUS),
                 TIMER_STATS => {
                     diagnostics::log_hook_report();
                     with_app(|app| settings::update_stats(&app.stats_text()));
@@ -525,6 +528,7 @@ impl App {
     }
 
     fn on_focus_changed(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FOCUS_RETRY) };
         let foreground = unsafe { GetForegroundWindow() };
         let process = focus::process_path(foreground);
         if let Some(path) = &process
@@ -564,6 +568,17 @@ impl App {
         };
         match automation.focused_is_off_limits() {
             Ok(off_limits) => off_limits,
+            Err(error) if focus::timed_out(&error) => {
+                unsafe {
+                    SetTimer(
+                        Some(self.hwnd),
+                        TIMER_FOCUS_RETRY,
+                        FOCUS_RETRY_DELAY_MS,
+                        None,
+                    )
+                };
+                true
+            }
             Err(error) => {
                 log::debug!("UI Automation focus query failed: {error}");
                 false

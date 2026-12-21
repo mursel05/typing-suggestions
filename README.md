@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon/tsg.svg" width="96" height="96" alt="tsg logo"></p>
+
 # Typing Suggestions
 
 Copilot-style inline word and phrase suggestions in every Windows app. Type, see gray ghost text after the caret, press **Tab** to accept all of it, **Ctrl+Right** to accept just the next word of a multi-word phrase, **Ctrl+Space** to see the next of up to 3 candidates (or to ask for one mid-word when none is shown), **Esc** to dismiss, or **Shift+Esc** to forget the suggested word for good. Fully offline: a personal n-gram model learns from what you type and never leaves your machine. The only network request is an optional once-a-day check for new versions on GitHub (see [Updates](#updates)).
@@ -86,6 +88,8 @@ The checksum guards against corrupted or swapped downloads, not against someone 
 cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
+
+`cargo run --release -p engine --example typing_bench` measures load time, per-key latency and heap growth while typing English and Azerbaijani text; pass a key count for a longer run.
 
 `predictor` and `engine` are platform independent and tested on any OS. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
