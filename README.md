@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon/tsg.svg" width="96" height="96" alt="tsg logo"></p>
+
 # Typing Suggestions
 
 Copilot-style inline word and phrase suggestions in every Windows app. Type, see gray ghost text after the caret, press **Tab** to accept all of it, **Ctrl+Right** to accept just the next word of a multi-word phrase, **Ctrl+Space** to see the next of up to 3 candidates (or to ask for one mid-word when none is shown), **Esc** to dismiss, or **Shift+Esc** to forget the suggested word for good. Fully offline: a personal n-gram model learns from what you type and never leaves your machine. The only network request is an optional once-a-day check for new versions on GitHub (see [Updates](#updates)).
