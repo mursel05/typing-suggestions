@@ -10,4 +10,18 @@ python tools/nwp/train.py <tatoeba sentences.csv or .bz2> --column 2 --language 
 
 The corpus is Tatoeba's `sentences.csv` (id, language, text; CC BY 2.0 FR). The vocabulary is the most frequent corpus words that are also in `en_30k.txt`. Output format: magic `TSNWP1`, vocabulary, int8 tied embedding with per-row scales, output bias, then the LSTM weights and summed biases as f32.
 
-Long runs: pass `--checkpoint run.pt` to save the model and optimizer every 500 steps. Running the same command again resumes from the last checkpoint, with the same batch order, so an interrupted run ends with the same model. Large corpora can be capped with `--max-sentences`, which samples while reading. Azerbaijani: `python tools/nwp/wiki_text.py azwiki-latest-pages-articles.xml.bz2 --out azwiki.txt`, then train on it with `--dictionary crates/predictor/data/az_30k.txt`.
+Long runs: pass `--checkpoint run.pt` to save the model and optimizer every 500 steps. Running the same command again resumes from the last checkpoint, with the same batch order, so an interrupted run ends with the same model. Large corpora can be capped with `--max-sentences`, which samples while reading.
+
+## Azerbaijani: stems and suffixes
+
+Azerbaijani words take long chains of endings, so a 20,000-word vocabulary misses about a quarter of running text. The Azerbaijani model predicts a stem and then its ending instead:
+
+```powershell
+python tools/nwp/wiki_text.py azwiki-latest-pages-articles.xml.bz2 --out azwiki.txt
+python tools/nwp/train_subword.py azwiki.txt --out crates/predictor/data/az_nwp.bin --max-sentences 3000000 --checkpoint run.pt
+python tools/nwp/compare.py old.bin crates/predictor/data/az_nwp.bin --text held_out.txt
+```
+
+- `segment.py` learns the stem and suffix lists from word counts. Each word is one stem plus at most one (possibly compound) suffix, so the LSTM still takes one step per word. Frequent whole words stay whole.
+- `train_subword.py` trains the LSTM with two outputs: the stem, then the suffix given the stem. Output format: magic `TSNWP2`, stem and suffix lists, two int8 embeddings with scales, biases and split scores, then the LSTM and suffix-layer weights as f32.
+- `compare.py` reports coverage, top-1 and top-3 next-word accuracy of exported models on the same text. `cargo run --release -p predictor --example next_words -- model.bin "some context"` prints the Rust side for checking that both agree.
