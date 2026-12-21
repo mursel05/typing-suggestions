@@ -6,6 +6,7 @@ mod controller;
 mod diagnostics;
 mod dpapi;
 mod focus;
+mod icon;
 mod inject;
 mod ipc;
 mod keyboard;

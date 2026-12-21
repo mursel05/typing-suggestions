@@ -18,6 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+use super::icon::{IconSize, app_icon};
+
 const CLASS_NAME: PCWSTR = w!("TypingSuggestionsSettings");
 const CHECKED: usize = 1;
 const WIDTH: i32 = 380;
@@ -120,6 +122,7 @@ pub fn open(
         lpfnWndProc: Some(settings_proc),
         hInstance: instance.into(),
         lpszClassName: CLASS_NAME,
+        hIcon: app_icon(IconSize::Large),
         hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as usize as *mut _),
         ..Default::default()
     };

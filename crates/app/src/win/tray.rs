@@ -6,12 +6,13 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, IDI_APPLICATION, LoadIconW,
-    MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow,
-    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, MF_CHECKED, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
 };
 use windows::core::{HSTRING, PCWSTR};
 
+use super::icon::{IconSize, app_icon};
 use super::shared::WM_APP_TRAY;
 
 const ICON_ID: u32 = 1;
@@ -64,7 +65,7 @@ pub struct Tray {
 
 impl Tray {
     pub fn new(hwnd: HWND) -> anyhow::Result<Self> {
-        let icon = unsafe { LoadIconW(None, IDI_APPLICATION)? };
+        let icon = app_icon(IconSize::Small);
         let tray = Self { hwnd, icon };
         tray.add();
         Ok(tray)

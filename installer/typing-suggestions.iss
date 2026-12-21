@@ -36,6 +36,7 @@ OutputBaseFilename=typing-suggestions-v{#AppVersion}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\assets\icon\tsg.ico
 
 [Tasks]
 Name: "autostart"; Description: "Start with &Windows"
