@@ -32,7 +32,7 @@ jobs:
         run: |
           $name = "typing-suggestions-$env:GITHUB_REF_NAME-windows-x64"
           New-Item -ItemType Directory $name | Out-Null
-          Copy-Item target/release/typing-suggestions.exe, target/release/tsg.exe, README.md $name
+          Copy-Item target/release/typing-suggestions.exe, target/release/tsg.exe, README.md, LICENSE, THIRD_PARTY_NOTICES.md $name
           Copy-Item crates/predictor/data/README.md "$name/DATA-CREDITS.md"
           Compress-Archive -Path $name -DestinationPath "$name.zip"
       - name: Build installer
