@@ -207,7 +207,7 @@ pub fn show_menu(hwnd: HWND, state: MenuState) -> Option<MenuCommand> {
         ),
         (
             MenuCommand::CheckForUpdates,
-            HSTRING::from("Check for updates"),
+            HSTRING::from("Check for updates now"),
             MF_STRING,
         ),
         (MenuCommand::Exit, HSTRING::from("Exit"), MF_STRING),

@@ -1,11 +1,10 @@
 use crate::tokenize::fold_case;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Bound;
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock};
 
 const ENGLISH: &str = include_str!("../data/en_30k.txt");
 const ENGLISH_BIGRAMS: &str = include_str!("../data/en_bigrams.txt");
-const AZERBAIJANI: &str = include_str!("../data/az_30k.txt");
 
 #[derive(Debug, Default)]
 struct Followers {
@@ -81,14 +80,10 @@ impl Lexicon {
             .flat_map(|followers| followers.next.keys().map(String::as_str))
     }
 
-    pub fn english() -> &'static Self {
-        static ENGLISH_LEXICON: OnceLock<Lexicon> = OnceLock::new();
-        ENGLISH_LEXICON.get_or_init(|| Self::parse(ENGLISH).with_bigrams(ENGLISH_BIGRAMS))
-    }
-
-    pub fn azerbaijani() -> &'static Self {
-        static AZERBAIJANI_LEXICON: OnceLock<Lexicon> = OnceLock::new();
-        AZERBAIJANI_LEXICON.get_or_init(|| Self::parse(AZERBAIJANI))
+    pub fn english() -> Arc<Self> {
+        static ENGLISH_LEXICON: LazyLock<Arc<Lexicon>> =
+            LazyLock::new(|| Arc::new(Lexicon::parse(ENGLISH).with_bigrams(ENGLISH_BIGRAMS)));
+        Arc::clone(&ENGLISH_LEXICON)
     }
 
     pub fn probability(&self, key: &str) -> f64 {
@@ -137,7 +132,7 @@ mod tests {
 
     #[test]
     fn azerbaijani_lexicon_loads_common_words() {
-        let lexicon = Lexicon::azerbaijani();
+        let lexicon = crate::language::test_packs::install_azerbaijani().lexicon;
         assert!(lexicon.len() >= 25_000);
         assert!(lexicon.probability("və") > lexicon.probability("azərbaycan"));
         assert!(lexicon.contains("üçün"));

@@ -1,14 +1,14 @@
 # Third-party notices
 
-The source code of Typing Suggestions is licensed under the MIT License (see [LICENSE](LICENSE)). The MIT License does not cover the bundled data files below, which come from third parties and keep their own licenses. Details of how each file was made are in [crates/predictor/data/README.md](crates/predictor/data/README.md).
+The source code of Typing Suggestions is licensed under the MIT License (see [LICENSE](LICENSE)). The MIT License does not cover the data files below (English is built into the program; other languages are downloaded from the releases), which come from third parties and keep their own licenses. Details of how each file was made are in [crates/predictor/data/README.md](crates/predictor/data/README.md).
 
 | File (in `crates/predictor/data/`) | Source | License |
 | --- | --- | --- |
 | `en_30k.txt` | [hermitdave/FrequencyWords](https://github.com/hermitdave/FrequencyWords), English list from the OpenSubtitles 2018 corpus (modified: top 30,000 words, filtered) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The derived file is also CC BY-SA 4.0. |
 | `en_bigrams.txt` | Word pairs counted from the English sentences of [Tatoeba](https://tatoeba.org) | [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/) |
 | `en_nwp.bin` | Next-word model trained on the English sentences of Tatoeba | CC BY 2.0 FR (derived from Tatoeba) |
-| `az_30k.txt` | [LocalDoc/azerbaijani_words_frequency](https://huggingface.co/datasets/LocalDoc/azerbaijani_words_frequency) (modified: top 30,000 Azerbaijani Latin words, filtered) | MIT License, copyright LocalDoc |
-| `az_nwp.bin` | Next-word model trained on [Azerbaijani Wikipedia](https://az.wikipedia.org) (dump of 2026-12-01) and the Azerbaijani sentences of Tatoeba | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) (Wikipedia text), CC BY 2.0 FR (Tatoeba) |
+| `az/words.txt` | [LocalDoc/azerbaijani_words_frequency](https://huggingface.co/datasets/LocalDoc/azerbaijani_words_frequency) (modified: top 30,000 Azerbaijani Latin words, filtered) | MIT License, copyright LocalDoc |
+| `az/nwp.bin` | Next-word model trained on [Azerbaijani Wikipedia](https://az.wikipedia.org) (dump of 2026-12-01) and the Azerbaijani sentences of Tatoeba | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) (Wikipedia text), CC BY 2.0 FR (Tatoeba) |
 
 The MIT License text for the LocalDoc dataset is reproduced in [crates/predictor/data/README.md](crates/predictor/data/README.md).
 

@@ -120,7 +120,7 @@ impl Default for Config {
             enabled: true,
             learn: true,
             base_dictionary: true,
-            languages: vec![Language::English, Language::Azerbaijani],
+            languages: vec![Language::ENGLISH],
             typo_correction: true,
             next_word_model: true,
             never_suggest: Vec::new(),
