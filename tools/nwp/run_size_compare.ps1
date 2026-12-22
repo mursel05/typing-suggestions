@@ -151,7 +151,7 @@ foreach ($size in $Hidden) {
     New-Item -ItemType File -Force "$model.done" | Out-Null
 }
 
-$shipped = "$Repo\crates\predictor\data\az_nwp.bin"
+$shipped = "$Repo\crates\predictor\data\az\nwp.bin"
 $report = "$Runs\results.txt"
 "Azerbaijani next-word model size comparison, $(Get-Date -Format s)`nGPU: $gpu`n" | Set-Content $report
 foreach ($eval in @("eval", "eval_folded")) {
