@@ -2,7 +2,7 @@
 
 # Typing Suggestions
 
-Copilot-style inline word and phrase suggestions in every Windows app. Type, see gray ghost text after the caret, press **Tab** to accept all of it, **Ctrl+Right** to accept just the next word of a multi-word phrase, **Ctrl+Space** to see the next of up to 3 candidates (or to ask for one mid-word when none is shown), **Esc** to dismiss, or **Shift+Esc** to forget the suggested word for good. Fully offline: a personal n-gram model learns from what you type and never leaves your machine. The only network request is an optional once-a-day check for new versions on GitHub (see [Updates](#updates)).
+Copilot-style inline word and phrase suggestions in every Windows app. Type, see gray ghost text after the caret, press **Tab** to accept all of it, **Ctrl+Right** to accept just the next word of a multi-word phrase, **Ctrl+Space** to see the next of up to 3 candidates (or to ask for one mid-word when none is shown), **Esc** to dismiss, or **Shift+Esc** to forget the suggested word for good. Fully offline: a personal n-gram model learns from what you type and never leaves your machine. The only network requests are downloads from this project's GitHub releases: an optional once-a-day check for new versions, and the files of a language you turn on (see [Updates](#updates)).
 
 ## Install
 
@@ -12,7 +12,7 @@ The app lives in the tray. Opening it from the Start menu while it is already ru
 
 To uninstall, use **Settings > Apps > Installed apps > Typing Suggestions > Uninstall**. It stops the app, removes the start-with-Windows entry and `tsg` from PATH, and asks whether to also delete what it has learned and your settings (No keeps them for a reinstall).
 
-A portable zip (`typing-suggestions.exe` and `tsg.exe`) is also attached to each release. To remove the portable version, turn off "Start with Windows" in the tray, exit from the tray, and delete the folder; your data is in the two folders listed under [Settings](#settings).
+A portable zip (`typing-suggestions.exe` and `tsg.exe`) is also attached to each release. To remove the portable version, turn off "Start with Windows" in Settings, exit from the tray, and delete the folder; your data is in the two folders listed under [Settings](#settings).
 
 ## Build
 
@@ -23,7 +23,7 @@ cargo build --release
 .\target\release\typing-suggestions.exe
 ```
 
-Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, start with Windows, export or reset what it has learned, open settings (switches and usage stats), reload settings or exit.
+Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, open Settings or exit. Settings holds the switches and usage stats, starting with Windows, checking for updates, exporting or resetting what it has learned, and reloading or editing the config file.
 
 To build the installer locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run `ISCC /DAppVersion=0.4.0 installer\typing-suggestions.iss` after the release build; it writes `dist\typing-suggestions-v0.4.0-setup.exe`.
 
@@ -31,7 +31,7 @@ To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matc
 
 ## Teach it your vocabulary
 
-Common English and Azerbaijani words complete out of the box from built-in 30k-word dictionaries, and small built-in neural next-word models (like a phone keyboard's) rank words by the whole sentence so far; the language of the words you just typed decides which list weighs more. When the next words are very likely ("My na" → `me is`, "looking forw" → `ard to`), the ghost text continues into a short phrase. Your own words and phrases are learned as you type and take priority.
+Common English words complete out of the box from a built-in 30k-word dictionary and a small neural next-word model (like a phone keyboard's) that ranks words by the whole sentence so far. Other languages (currently Azerbaijani) are optional downloads: tick one in Settings and press **Save**. With several languages on, the language of the words you just typed decides which list weighs more. When the next words are very likely ("My na" → `me is`, "looking forw" → `ard to`), the ghost text continues into a short phrase. Your own words and phrases are learned as you type and take priority.
 
 Emails, links, @handles, file paths and versions are learned as one word, so after you type `you@example.com` twice it is suggested after a few letters like any other word, and Tab inserts all of it. Long digit runs (6 or more digits, such as card numbers, IBANs, phone numbers and one-time codes) are never learned.
 
@@ -63,7 +63,7 @@ tsg help
 | `encrypt_model` | `true` | Encrypt the learned model with Windows DPAPI (readable only by your Windows account) |
 | `check_for_updates` | `true` | Look for a new release on GitHub once a day |
 | `next_word_model` | `true` | Use the built-in English next-word model |
-| `languages` | `["en", "az"]` | Base dictionaries to use |
+| `languages` | `["en"]` | Base dictionaries to use; a language other than `en` is downloaded from the release of your version |
 | `blocked_apps` | password managers, terminals, IDEs, RDP | Executables where it stays off |
 | `max_phrase_words` | `3` | Extra words appended after a completion or next word when the model is confident (`0` = single words only) |
 | `min_confidence` | `0.25` | How sure the model must be before showing a completion |
@@ -76,9 +76,11 @@ The model is stored at `%LOCALAPPDATA%\typing-suggestions\model.bin` (encrypted 
 
 ## Updates
 
-Once a day (first check a minute after start) the app asks GitHub which release is the latest. When a newer one exists, a tray notification appears and the tray menu shows **Install update**. Choosing it downloads the installer, checks it against the release's `SHA256SUMS.txt`, and runs it silently; the installer closes the app, keeps your settings, learned words and task choices, and starts it again. **Check for updates** in the tray menu checks on demand. A copy run from the portable zip only links to the release page.
+Once a day (first check a minute after start) the app asks GitHub which release is the latest. When a newer one exists, a tray notification appears and the tray menu shows **Install update**. Choosing it downloads the installer, checks it against the release's `SHA256SUMS.txt`, and runs it silently; the installer closes the app, keeps your settings, learned words and task choices, and starts it again. **Check for updates now** in Settings checks on demand. A copy run from the portable zip only links to the release page.
 
-What is sent: a plain HTTPS `GET` to `github.com` (and GitHub's download hosts for the installer), with the user agent `typing-suggestions/<version>`. No cookies, no typing data, no model, no settings. The network code lives in one file, `crates/app/src/win/updater.rs`, and a CI test fails if any other file uses network APIs or if that file references typing data. Turn it off with **Check GitHub for new versions once a day** in Settings or `check_for_updates = false`.
+What is sent: a plain HTTPS `GET` to `github.com` (and GitHub's download hosts for the installer), with the user agent `typing-suggestions/<version>`. No cookies, no typing data, no model, no settings. The network code lives in one file, `crates/app/src/win/updater.rs`, and a CI test fails if any other file uses network APIs or if that file references typing data. **Language files.** Turning on a language downloads its dictionary and next-word model from the release that matches your version, checks each file against `SHA256SUMS.txt`, and stores them in `%LOCALAPPDATA%\typing-suggestions\languages`. After an update they are refreshed automatically; if you upgrade from a version that had Azerbaijani built in, it is downloaded again on first start.
+
+Turn automatic requests off with **Automatic updates** in Settings or `check_for_updates = false`.
 
 The checksum guards against corrupted or swapped downloads, not against someone who controls the GitHub repository; the installer is not code-signed yet.
 
@@ -95,7 +97,7 @@ cargo clippy --workspace --all-targets
 
 ## Data
 
-The English base dictionary is derived from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) (CC BY-SA 4.0) and the Azerbaijani one from [LocalDoc/azerbaijani_words_frequency](https://huggingface.co/datasets/LocalDoc/azerbaijani_words_frequency) (MIT); see [crates/predictor/data/README.md](crates/predictor/data/README.md).
+The English base dictionary is derived from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) (CC BY-SA 4.0) and the downloadable Azerbaijani one from [LocalDoc/azerbaijani_words_frequency](https://huggingface.co/datasets/LocalDoc/azerbaijani_words_frequency) (MIT); see [crates/predictor/data/README.md](crates/predictor/data/README.md).
 
 ## License
 

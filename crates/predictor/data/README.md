@@ -6,7 +6,7 @@ Changes: kept the 30,000 most frequent alphabetic words (single letters other th
 
 `en_bigrams.txt` counts adjacent word pairs from the English sentences of [Tatoeba](https://tatoeba.org) (CC BY 2.0 FR), keeping pairs seen at least 5 times whose words are in `en_30k.txt`, up to 24 followers per word.
 
-`az_30k.txt` is derived from the [LocalDoc/azerbaijani_words_frequency](https://huggingface.co/datasets/LocalDoc/azerbaijani_words_frequency) dataset (80,000 word frequencies from the AzTC corpus: websites, news, books, Wikipedia, legislation and scientific articles), licensed under the MIT License, copyright LocalDoc.
+`az/words.txt` is derived from the [LocalDoc/azerbaijani_words_frequency](https://huggingface.co/datasets/LocalDoc/azerbaijani_words_frequency) dataset (80,000 word frequencies from the AzTC corpus: websites, news, books, Wikipedia, legislation and scientific articles), licensed under the MIT License, copyright LocalDoc.
 
 Changes: kept the 30,000 most frequent words written only in Azerbaijani Latin letters (hyphenated forms allowed), dropped a few English and web tokens such as `the`, `of` and `www`.
 
@@ -20,4 +20,4 @@ MIT License notice for the source dataset:
 
 `en_nwp.bin` is a small word-level LSTM next-word model (20,000-word vocabulary, 128 units, int8 tied embedding) trained with `tools/nwp/train.py` on the English sentences of [Tatoeba](https://tatoeba.org) (CC BY 2.0 FR). The model is a derived work of that corpus and is distributed under the same licence.
 
-`az_nwp.bin` is a stem and suffix version of that model for Azerbaijani (18,000 stems and about 1,600 endings learned from the corpus, 128 units, int8 embeddings), trained with `tools/nwp/train_subword.py` on 3M sentences sampled from the articles of [Azerbaijani Wikipedia](https://az.wikipedia.org) (dump of 2026-12-01, text extracted with `tools/nwp/wiki_text.py`), licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), plus the Azerbaijani sentences of [Tatoeba](https://tatoeba.org) (CC BY 2.0 FR). The model is distributed under CC BY-SA 4.0.
+`az/nwp.bin` is a stem and suffix version of that model for Azerbaijani (18,000 stems and about 1,600 endings learned from the corpus, 128 units, int8 embeddings), trained with `tools/nwp/train_subword.py` on 3M sentences sampled from the articles of [Azerbaijani Wikipedia](https://az.wikipedia.org) (dump of 2026-12-01, text extracted with `tools/nwp/wiki_text.py`), licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), plus the Azerbaijani sentences of [Tatoeba](https://tatoeba.org) (CC BY 2.0 FR). The model is distributed under CC BY-SA 4.0.

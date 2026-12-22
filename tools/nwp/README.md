@@ -18,8 +18,8 @@ Azerbaijani words take long chains of endings, so a 20,000-word vocabulary misse
 
 ```powershell
 python tools/nwp/wiki_text.py azwiki-latest-pages-articles.xml.bz2 --out azwiki.txt
-python tools/nwp/train_subword.py azwiki.txt --out crates/predictor/data/az_nwp.bin --max-sentences 3000000 --checkpoint run.pt
-python tools/nwp/compare.py old.bin crates/predictor/data/az_nwp.bin --text held_out.txt
+python tools/nwp/train_subword.py azwiki.txt --out crates/predictor/data/az/nwp.bin --max-sentences 3000000 --checkpoint run.pt
+python tools/nwp/compare.py old.bin crates/predictor/data/az/nwp.bin --text held_out.txt
 ```
 
 - `segment.py` learns the stem and suffix lists from word counts. Each word is one stem plus at most one (possibly compound) suffix, so the LSTM still takes one step per word. Frequent whole words stay whole.

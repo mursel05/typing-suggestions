@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::dictionary::{BaseDictionary, CONTEXT_WORDS, Language, LanguageMix};
-use crate::lexicon::display_form;
+use crate::dictionary::{BaseDictionary, CONTEXT_WORDS, LanguageMix};
+use crate::language::Language;
+use crate::lexicon::{Lexicon, display_form};
 use crate::model::{BOS, Model, Successors, WordId};
 use crate::neural::{Distribution, NextWordModel};
 use crate::tokenize::{Token, recent_words, sentence_words, split_context, tokenize};
@@ -58,7 +59,7 @@ impl Default for PredictorConfig {
             next_word_min_count: 3,
             max_phrase_words: 3,
             base_dictionary: false,
-            languages: vec![Language::English],
+            languages: vec![Language::ENGLISH],
             typo_correction: true,
             never_suggest: Vec::new(),
             sentence_opener_min_probability: 0.5,
@@ -116,7 +117,7 @@ pub enum PersistError {
 #[derive(Debug)]
 struct NeuralPrior {
     language: Language,
-    model: &'static NextWordModel,
+    model: Arc<NextWordModel>,
     distribution: Arc<Distribution>,
     weight: f64,
 }
@@ -152,17 +153,17 @@ pub struct Predictor {
     config: PredictorConfig,
     dictionary: BaseDictionary,
     suppressed: HashSet<String>,
-    neural: Vec<(Language, &'static NextWordModel)>,
+    neural: Vec<(Language, Arc<NextWordModel>)>,
 }
 
-fn neural_for(config: &PredictorConfig) -> Vec<(Language, &'static NextWordModel)> {
+fn neural_for(config: &PredictorConfig) -> Vec<(Language, Arc<NextWordModel>)> {
     if !(config.base_dictionary && config.neural) {
         return Vec::new();
     }
     config
         .languages
         .iter()
-        .filter_map(|&language| Some((language, NextWordModel::for_language(language)?)))
+        .filter_map(|&language| Some((language, language.pack()?.model?)))
         .collect()
 }
 
@@ -449,12 +450,14 @@ impl Predictor {
     fn capitalize(&self, word: &str) -> String {
         let key = fold_case(word);
         let dotted_i = self.config.base_dictionary
-            && self.config.languages.contains(&Language::Azerbaijani)
-            && (Language::Azerbaijani.lexicon().contains(&key)
+            && self.config.languages.contains(&Language::AZERBAIJANI)
+            && (Language::AZERBAIJANI
+                .pack()
+                .is_some_and(|pack| pack.lexicon.contains(&key))
                 || self.neural.iter().any(|(language, model)| {
-                    *language == Language::Azerbaijani && model.covers(&key)
+                    *language == Language::AZERBAIJANI && model.covers(&key)
                 }))
-            && !Language::English.lexicon().contains(&key);
+            && !Lexicon::english().contains(&key);
         capitalize_with(word, dotted_i)
     }
 
@@ -475,7 +478,7 @@ impl Predictor {
     fn neural_next_word(&self, prior: &Prior) -> Option<(String, String)> {
         let neural = prior.neural.first()?;
         self.neural_top(
-            neural.model,
+            &neural.model,
             &neural.distribution,
             self.config.neural_next_word_min_probability,
         )
@@ -515,7 +518,8 @@ impl Predictor {
         let neural = self
             .neural
             .iter()
-            .filter_map(|&(language, model)| {
+            .filter_map(|(language, model)| {
+                let language = *language;
                 let weight = self.dictionary.weight(&mix, language);
                 (weight >= NEURAL_MIN_LANGUAGE_WEIGHT).then(|| {
                     let words = words.get_or_insert_with(|| {
@@ -526,7 +530,7 @@ impl Predictor {
                     });
                     NeuralPrior {
                         language,
-                        model,
+                        model: Arc::clone(model),
                         distribution: model.distribution(words),
                         weight,
                     }
@@ -781,7 +785,7 @@ impl Predictor {
             first: previous,
             second: last,
         };
-        let neural = prior.neural.first().map(|neural| neural.model);
+        let neural = prior.neural.first().map(|neural| neural.model.as_ref());
         for _ in 0..self.config.max_phrase_words {
             let Some((id, key, display)) = self.next_phrase_word(ids, &words, neural) else {
                 break;
@@ -900,9 +904,10 @@ mod tests {
     }
 
     fn bilingual() -> Predictor {
+        crate::language::test_packs::install_azerbaijani();
         Predictor::new(PredictorConfig {
             base_dictionary: true,
-            languages: vec![Language::English, Language::Azerbaijani],
+            languages: vec![Language::ENGLISH, Language::AZERBAIJANI],
             ..PredictorConfig::default()
         })
     }

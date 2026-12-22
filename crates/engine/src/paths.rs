@@ -16,6 +16,7 @@ pub struct AppPaths {
     pub stats: PathBuf,
     pub update_state: PathBuf,
     pub downloads: PathBuf,
+    pub languages: PathBuf,
 }
 
 impl AppPaths {
@@ -33,6 +34,7 @@ impl AppPaths {
             stats: data_dir.join("stats.toml"),
             update_state: data_dir.join("update.toml"),
             downloads: data_dir.join("updates"),
+            languages: data_dir.join("languages"),
         })
     }
 }

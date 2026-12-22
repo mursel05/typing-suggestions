@@ -1,8 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-
-use crate::dictionary::Language;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 const WORD_MAGIC: &[u8; 8] = b"TSNWP1\0\0";
 const SUBWORD_MAGIC: &[u8; 8] = b"TSNWP2\0\0";
@@ -375,25 +373,13 @@ impl NextWordModel {
         })
     }
 
-    pub fn for_language(language: Language) -> Option<&'static Self> {
-        match language {
-            Language::English => Self::english(),
-            Language::Azerbaijani => Self::azerbaijani(),
-        }
-    }
-
-    pub fn english() -> Option<&'static Self> {
-        static ENGLISH: OnceLock<Option<NextWordModel>> = OnceLock::new();
-        ENGLISH
-            .get_or_init(|| NextWordModel::parse(include_bytes!("../data/en_nwp.bin")).ok())
-            .as_ref()
-    }
-
-    pub fn azerbaijani() -> Option<&'static Self> {
-        static AZERBAIJANI: OnceLock<Option<NextWordModel>> = OnceLock::new();
-        AZERBAIJANI
-            .get_or_init(|| NextWordModel::parse(include_bytes!("../data/az_nwp.bin")).ok())
-            .as_ref()
+    pub fn english() -> Option<Arc<Self>> {
+        static ENGLISH: LazyLock<Option<Arc<NextWordModel>>> = LazyLock::new(|| {
+            NextWordModel::parse(include_bytes!("../data/en_nwp.bin"))
+                .ok()
+                .map(Arc::new)
+        });
+        ENGLISH.clone()
     }
 
     fn encode(&self, word: &str) -> Pieces {

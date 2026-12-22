@@ -1,11 +1,13 @@
 mod dictionary;
+mod language;
 mod lexicon;
 mod model;
 mod neural;
 mod predictor;
 mod tokenize;
 
-pub use dictionary::{BaseDictionary, Language, LanguageMix};
+pub use dictionary::{BaseDictionary, LanguageMix};
+pub use language::{Language, LanguagePack, LanguagePackError};
 pub use lexicon::Lexicon;
 pub use model::{Model, WordId};
 pub use neural::{Distribution, NeuralError, NextWordModel};
