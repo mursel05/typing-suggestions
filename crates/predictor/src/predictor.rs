@@ -462,7 +462,7 @@ impl Predictor {
             _ => display_form(&key),
         };
         Some(if is_shouting(partial) {
-            display.to_uppercase()
+            self.shout(&key, &display)
         } else if partial.chars().next().is_some_and(char::is_uppercase) {
             self.capitalize(&display)
         } else {
@@ -471,24 +471,40 @@ impl Predictor {
     }
 
     fn capitalize(&self, word: &str) -> String {
-        capitalize_with(word, self.capital_override(word))
+        let capital = word.chars().next().and_then(|first| {
+            self.casing_rules(&fold_case(word))
+                .and_then(|rules| rules.uppercase(first))
+        });
+        capitalize_with(word, capital)
     }
 
-    fn capital_override(&self, word: &str) -> Option<char> {
-        let first = word.chars().next()?;
-        let key = fold_case(word);
-        if !self.config.base_dictionary || Lexicon::english().contains(&key) {
+    fn shout(&self, key: &str, text: &str) -> String {
+        let Some(rules) = self.casing_rules(key) else {
+            return text.to_uppercase();
+        };
+        text.chars()
+            .fold(String::with_capacity(text.len()), |mut shouted, letter| {
+                match rules.uppercase(letter) {
+                    Some(capital) => shouted.push(capital),
+                    None => shouted.extend(letter.to_uppercase()),
+                }
+                shouted
+            })
+    }
+
+    fn casing_rules(&self, key: &str) -> Option<Arc<Rules>> {
+        if !self.config.base_dictionary || Lexicon::english().contains(key) {
             return None;
         }
         self.config.languages.iter().find_map(|&language| {
             let pack = language.pack()?;
-            let capital = pack.rules.uppercase(first)?;
-            let knows_word = pack.lexicon.contains(&key)
-                || self
-                    .neural
-                    .iter()
-                    .any(|(other, model)| *other == language && model.covers(&key));
-            knows_word.then_some(capital)
+            let knows_word = pack.rules.changes_casing()
+                && (pack.lexicon.contains(key)
+                    || self
+                        .neural
+                        .iter()
+                        .any(|(other, model)| *other == language && model.covers(key)));
+            knows_word.then_some(pack.rules)
         })
     }
 
@@ -773,7 +789,7 @@ impl Predictor {
         };
         let rest: String = source.chars().skip(prefix.chars().count()).collect();
         if is_shouting(partial) {
-            rest.to_uppercase()
+            self.shout(key, &rest)
         } else {
             rest
         }
@@ -823,7 +839,7 @@ impl Predictor {
             };
             text.push(' ');
             if uppercase {
-                text.push_str(&display.to_uppercase());
+                text.push_str(&self.shout(&key, &display));
             } else {
                 text.push_str(&display);
             }
@@ -1197,6 +1213,23 @@ mod tests {
     fn extends_completion_into_phrase() {
         let predictor = trained(&["best regards, Mursal"; 4]);
         assert_eq!(suggest(&predictor, "Best reg"), Some("ards Mursal".into()));
+    }
+
+    #[test]
+    fn shouting_follows_the_capital_letters_of_the_language() {
+        let predictor = bilingual();
+        assert_eq!(
+            suggest(&predictor, "BU BARƏDƏ İNFORMAS").as_deref(),
+            Some("İYA")
+        );
+        assert_eq!(
+            suggest(&predictor, "Oldu. İNFORMASYİA").as_deref(),
+            Some("İNFORMASİYA")
+        );
+        assert_eq!(
+            suggest(&predictor, "Thanks for the INFORMAT").as_deref(),
+            Some("ION")
+        );
     }
 
     #[test]

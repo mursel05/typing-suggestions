@@ -37,6 +37,10 @@ impl Rules {
         self.alphabet.iter().copied()
     }
 
+    pub fn changes_casing(&self) -> bool {
+        !self.uppercase.is_empty()
+    }
+
     pub fn uppercase(&self, letter: char) -> Option<char> {
         self.uppercase.get(&letter).copied()
     }
