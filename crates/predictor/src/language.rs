@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::lexicon::Lexicon;
 use crate::neural::{NeuralError, NextWordModel};
+use crate::rules::Rules;
 
 const CATALOG: &str = include_str!("../data/languages.txt");
 const MIN_CODE_LEN: usize = 2;
@@ -17,6 +18,7 @@ static INSTALLED: LazyLock<RwLock<HashMap<Language, LanguagePack>>> =
 static ENGLISH_PACK: LazyLock<LanguagePack> = LazyLock::new(|| LanguagePack {
     lexicon: Lexicon::english(),
     model: NextWordModel::english(),
+    rules: Rules::english(),
 });
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,6 +30,7 @@ pub struct Language {
 pub struct LanguagePack {
     pub lexicon: Arc<Lexicon>,
     pub model: Option<Arc<NextWordModel>>,
+    pub rules: Arc<Rules>,
 }
 
 impl LanguagePack {
@@ -35,6 +38,7 @@ impl LanguagePack {
         words: &str,
         bigrams: Option<&str>,
         model: Option<&[u8]>,
+        rules: Option<&str>,
     ) -> Result<Self, LanguagePackError> {
         let mut lexicon = Lexicon::parse(words);
         if lexicon.is_empty() {
@@ -46,6 +50,7 @@ impl LanguagePack {
         Ok(Self {
             lexicon: Arc::new(lexicon),
             model: model.map(NextWordModel::parse).transpose()?.map(Arc::new),
+            rules: Arc::new(rules.map(Rules::parse).unwrap_or_default()),
         })
     }
 }
@@ -164,6 +169,7 @@ pub(crate) mod test_packs {
                 include_str!("../data/az/words.txt"),
                 None,
                 Some(include_bytes!("../data/az/nwp.bin")),
+                Some(include_str!("../data/az/rules.txt")),
             )
             .unwrap()
         });
@@ -208,8 +214,8 @@ mod tests {
 
     #[test]
     fn unusable_pack_files_are_rejected() {
-        assert!(LanguagePack::parse("", None, None).is_err());
-        assert!(LanguagePack::parse("salam 3\n", None, Some(b"junk")).is_err());
-        assert!(LanguagePack::parse("salam 3\n", None, None).is_ok());
+        assert!(LanguagePack::parse("", None, None, None).is_err());
+        assert!(LanguagePack::parse("salam 3\n", None, Some(b"junk"), None).is_err());
+        assert!(LanguagePack::parse("salam 3\n", None, None, None).is_ok());
     }
 }

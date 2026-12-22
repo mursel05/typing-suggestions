@@ -1,5 +1,5 @@
 use crate::tokenize::fold_case;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use crate::language::Language;
 use crate::lexicon::{Lexicon, display_form};
 use crate::model::{BOS, Model, Successors, WordId};
 use crate::neural::{Distribution, NextWordModel};
+use crate::rules::Rules;
 use crate::tokenize::{Token, recent_words, sentence_words, split_context, tokenize};
 
 const MAX_COMPLETION_SCAN: usize = 4096;
@@ -147,13 +148,20 @@ struct Ranking {
     total: f64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Predictor {
     model: Model,
     config: PredictorConfig,
     dictionary: BaseDictionary,
     suppressed: HashSet<String>,
     neural: Vec<(Language, Arc<NextWordModel>)>,
+    alphabet: Vec<char>,
+}
+
+impl Default for Predictor {
+    fn default() -> Self {
+        Self::new(PredictorConfig::default())
+    }
 }
 
 fn neural_for(config: &PredictorConfig) -> Vec<(Language, Arc<NextWordModel>)> {
@@ -165,6 +173,18 @@ fn neural_for(config: &PredictorConfig) -> Vec<(Language, Arc<NextWordModel>)> {
         .iter()
         .filter_map(|&language| Some((language, language.pack()?.model?)))
         .collect()
+}
+
+fn alphabet_for(config: &PredictorConfig) -> Vec<char> {
+    let configured = config
+        .languages
+        .iter()
+        .filter_map(|language| Some(language.pack()?.rules));
+    let letters: BTreeSet<char> = std::iter::once(Rules::english())
+        .chain(configured)
+        .flat_map(|rules| rules.alphabet().collect::<Vec<_>>())
+        .collect();
+    letters.into_iter().collect()
 }
 
 fn suppressed_for(config: &PredictorConfig) -> HashSet<String> {
@@ -191,6 +211,7 @@ impl Predictor {
             dictionary: dictionary_for(&config),
             suppressed: suppressed_for(&config),
             neural: neural_for(&config),
+            alphabet: alphabet_for(&config),
             config,
         }
     }
@@ -201,6 +222,7 @@ impl Predictor {
             dictionary: dictionary_for(&config),
             suppressed: suppressed_for(&config),
             neural: neural_for(&config),
+            alphabet: alphabet_for(&config),
             config,
         }
     }
@@ -213,6 +235,7 @@ impl Predictor {
         self.dictionary = dictionary_for(&config);
         self.suppressed = suppressed_for(&config);
         self.neural = neural_for(&config);
+        self.alphabet = alphabet_for(&config);
         self.config = config;
     }
 
@@ -401,7 +424,7 @@ impl Predictor {
             return None;
         }
         let mut scored: HashMap<String, (Option<WordId>, f64)> = HashMap::new();
-        for (variant, weight) in single_edits(&chars) {
+        for (variant, weight) in single_edits(&chars, &self.alphabet) {
             let keys: Vec<String> = self
                 .model
                 .completions(&variant)
@@ -448,17 +471,25 @@ impl Predictor {
     }
 
     fn capitalize(&self, word: &str) -> String {
+        capitalize_with(word, self.capital_override(word))
+    }
+
+    fn capital_override(&self, word: &str) -> Option<char> {
+        let first = word.chars().next()?;
         let key = fold_case(word);
-        let dotted_i = self.config.base_dictionary
-            && self.config.languages.contains(&Language::AZERBAIJANI)
-            && (Language::AZERBAIJANI
-                .pack()
-                .is_some_and(|pack| pack.lexicon.contains(&key))
-                || self.neural.iter().any(|(language, model)| {
-                    *language == Language::AZERBAIJANI && model.covers(&key)
-                }))
-            && !Lexicon::english().contains(&key);
-        capitalize_with(word, dotted_i)
+        if !self.config.base_dictionary || Lexicon::english().contains(&key) {
+            return None;
+        }
+        self.config.languages.iter().find_map(|&language| {
+            let pack = language.pack()?;
+            let capital = pack.rules.uppercase(first)?;
+            let knows_word = pack.lexicon.contains(&key)
+                || self
+                    .neural
+                    .iter()
+                    .any(|(other, model)| *other == language && model.covers(&key));
+            knows_word.then_some(capital)
+        })
     }
 
     fn is_known(&self, key: &str, id: Option<WordId>) -> bool {
@@ -828,9 +859,7 @@ impl Predictor {
     }
 }
 
-const TYPO_ALPHABET: &str = "abcdefghijklmnopqrstuvwxyzçəğıöşü";
-
-fn single_edits(chars: &[char]) -> Vec<(String, f64)> {
+fn single_edits(chars: &[char], alphabet: &[char]) -> Vec<(String, f64)> {
     let collect = |letters: &[char]| letters.iter().collect::<String>();
     let mut edits = Vec::new();
     for index in 0..chars.len().saturating_sub(1) {
@@ -844,17 +873,14 @@ fn single_edits(chars: &[char]) -> Vec<(String, f64)> {
         let mut removed = chars.to_vec();
         removed.remove(index);
         edits.push((collect(&removed), TYPO_EDIT_WEIGHT));
-        for letter in TYPO_ALPHABET
-            .chars()
-            .filter(|&letter| letter != chars[index])
-        {
+        for &letter in alphabet.iter().filter(|&&letter| letter != chars[index]) {
             let mut replaced = chars.to_vec();
             replaced[index] = letter;
             edits.push((collect(&replaced), TYPO_EDIT_WEIGHT));
         }
     }
     for index in 0..=chars.len() {
-        for letter in TYPO_ALPHABET.chars() {
+        for &letter in alphabet {
             let mut inserted = chars.to_vec();
             inserted.insert(index, letter);
             edits.push((collect(&inserted), TYPO_EDIT_WEIGHT));
@@ -863,10 +889,10 @@ fn single_edits(chars: &[char]) -> Vec<(String, f64)> {
     edits
 }
 
-fn capitalize_with(word: &str, dotted_i: bool) -> String {
+fn capitalize_with(word: &str, capital: Option<char>) -> String {
     let mut chars = word.chars();
     match chars.next() {
-        Some('i') if dotted_i => std::iter::once('İ').chain(chars).collect(),
+        Some(_) if capital.is_some() => capital.into_iter().chain(chars).collect(),
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
@@ -1015,6 +1041,15 @@ mod tests {
         assert_eq!(predictor.suggest("Hi Mursa"), None);
         assert_eq!(predictor.suggest("deploy to kubernetes"), None);
         assert_eq!(predictor.suggest("the qwrt"), None);
+    }
+
+    #[test]
+    fn typo_letters_come_from_the_configured_languages() {
+        let current: BTreeSet<char> = "abcdefghijklmnopqrstuvwxyzçəğıöşü".chars().collect();
+        let bilingual: BTreeSet<char> = bilingual().alphabet.into_iter().collect();
+        assert_eq!(bilingual, current);
+        let english: String = Predictor::default().alphabet.into_iter().collect();
+        assert_eq!(english, "abcdefghijklmnopqrstuvwxyz");
     }
 
     #[test]

@@ -51,6 +51,7 @@ fn main() {
             include_str!("../data/az/words.txt"),
             None,
             Some(include_bytes!("../data/az/nwp.bin")),
+            Some(include_str!("../data/az/rules.txt")),
         );
         Language::AZERBAIJANI.install(pack.expect("the bundled pack parses"));
         vec![Language::ENGLISH, Language::AZERBAIJANI]

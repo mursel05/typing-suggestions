@@ -7,6 +7,7 @@ use predictor::{Language, LanguagePack, LanguagePackError};
 const WORDS_FILE: &str = "words.txt";
 const BIGRAMS_FILE: &str = "bigrams.txt";
 const MODEL_FILE: &str = "nwp.bin";
+const RULES_FILE: &str = "rules.txt";
 const VERSION_FILE: &str = "version";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,7 +16,7 @@ pub struct PackFile {
     pub required: bool,
 }
 
-pub const PACK_FILES: [PackFile; 3] = [
+pub const PACK_FILES: [PackFile; 4] = [
     PackFile {
         name: WORDS_FILE,
         required: true,
@@ -26,6 +27,10 @@ pub const PACK_FILES: [PackFile; 3] = [
     },
     PackFile {
         name: MODEL_FILE,
+        required: false,
+    },
+    PackFile {
+        name: RULES_FILE,
         required: false,
     },
 ];
@@ -55,10 +60,17 @@ fn parse(
     words: &[u8],
     bigrams: Option<&[u8]>,
     model: Option<&[u8]>,
+    rules: Option<&[u8]>,
 ) -> Result<LanguagePack, PackError> {
     let bigrams = bigrams.map(String::from_utf8_lossy);
-    LanguagePack::parse(&String::from_utf8_lossy(words), bigrams.as_deref(), model)
-        .map_err(|error| PackError::Unusable(language, error))
+    let rules = rules.map(String::from_utf8_lossy);
+    LanguagePack::parse(
+        &String::from_utf8_lossy(words),
+        bigrams.as_deref(),
+        model,
+        rules.as_deref(),
+    )
+    .map_err(|error| PackError::Unusable(language, error))
 }
 
 pub fn load(root: &Path, language: Language) -> Result<(), PackError> {
@@ -66,7 +78,14 @@ pub fn load(root: &Path, language: Language) -> Result<(), PackError> {
     let words = fs::read(folder.join(WORDS_FILE))?;
     let bigrams = read_optional(&folder.join(BIGRAMS_FILE))?;
     let model = read_optional(&folder.join(MODEL_FILE))?;
-    let pack = parse(language, &words, bigrams.as_deref(), model.as_deref())?;
+    let rules = read_optional(&folder.join(RULES_FILE))?;
+    let pack = parse(
+        language,
+        &words,
+        bigrams.as_deref(),
+        model.as_deref(),
+        rules.as_deref(),
+    )?;
     language.install(pack);
     Ok(())
 }
@@ -121,6 +140,7 @@ pub fn install(
         find(WORDS_FILE).unwrap_or_default(),
         find(BIGRAMS_FILE),
         find(MODEL_FILE),
+        find(RULES_FILE),
     )?;
     let folder = pack_folder(root, language);
     let staging = root.join(format!("{}.part", language.code()));
@@ -157,7 +177,10 @@ mod tests {
         let root = temporary("install");
         let wanted = [Language::ENGLISH, Language::AZERBAIJANI];
         assert!(load_configured(&root, &wanted).is_empty());
-        let files = [(WORDS_FILE, "salam 5\nsabah 3\n".as_bytes().to_vec())];
+        let files = [
+            (WORDS_FILE, "salam 5\nsabah 3\n".as_bytes().to_vec()),
+            (RULES_FILE, "uppercase i İ\n".as_bytes().to_vec()),
+        ];
         install(&root, Language::AZERBAIJANI, "1.0.0", &files).unwrap();
         assert!(load_configured(&root, &wanted).is_empty());
         assert!(
@@ -166,6 +189,10 @@ mod tests {
                 .unwrap()
                 .lexicon
                 .contains("salam")
+        );
+        assert_eq!(
+            Language::AZERBAIJANI.pack().unwrap().rules.uppercase('i'),
+            Some('İ')
         );
         assert!(needed(&root, &wanted, "1.0.0", true).is_empty());
         assert_eq!(
