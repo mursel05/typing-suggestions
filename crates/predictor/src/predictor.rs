@@ -415,7 +415,7 @@ impl Predictor {
         if !self.config.typo_correction {
             return None;
         }
-        let prefix = fold_case(partial);
+        let prefix = self.fold_typed(partial, &prior.mix);
         let chars: Vec<char> = prefix.chars().collect();
         if chars.len() < TYPO_MIN_PREFIX_CHARS || !chars.iter().all(|c| c.is_alphabetic()) {
             return None;
@@ -468,6 +468,37 @@ impl Predictor {
         } else {
             display
         })
+    }
+
+    fn fold_typed(&self, typed: &str, mix: &LanguageMix) -> String {
+        let plain = fold_case(typed);
+        if !self.config.base_dictionary {
+            return plain;
+        }
+        let plain_is_known = self.has_known_completion(&plain);
+        self.config
+            .languages
+            .iter()
+            .find_map(|&language| {
+                let rules = language.pack()?.rules;
+                let lowered: String = typed
+                    .chars()
+                    .map(|letter| rules.lowercase(letter).unwrap_or(letter))
+                    .collect();
+                if lowered == typed {
+                    return None;
+                }
+                let alternative = fold_case(&lowered);
+                let language_leads =
+                    self.dictionary.weight(mix, language) > NEURAL_MIN_LANGUAGE_WEIGHT;
+                let preferred = if self.has_known_completion(&alternative) {
+                    language_leads || !plain_is_known
+                } else {
+                    language_leads && !plain_is_known
+                };
+                preferred.then_some(alternative)
+            })
+            .unwrap_or(plain)
     }
 
     fn capitalize(&self, word: &str) -> String {
@@ -738,7 +769,7 @@ impl Predictor {
         previous: Option<&str>,
         prior: &Prior,
     ) -> Option<(Option<WordId>, String, String)> {
-        let prefix = fold_case(partial);
+        let prefix = self.fold_typed(partial, &prior.mix);
         let prefix_chars = prefix.chars().count();
         let Ranking { ranked, total } = self.rank_completions(&prefix, ids, previous, prior);
         let best = ranked.first()?;
@@ -767,7 +798,7 @@ impl Predictor {
         let ids = self.context_ids(&context.previous);
         let previous = context.previous.last().map(|word| fold_case(word));
         let prior = self.prior(before_caret, context.partial);
-        let prefix = fold_case(context.partial);
+        let prefix = self.fold_typed(context.partial, &prior.mix);
         let Ranking { ranked, .. } =
             self.rank_completions(&prefix, ids, previous.as_deref(), &prior);
         ranked
@@ -1229,6 +1260,29 @@ mod tests {
         assert_eq!(
             suggest(&predictor, "Thanks for the INFORMAT").as_deref(),
             Some("ION")
+        );
+    }
+
+    #[test]
+    fn capital_i_is_read_with_the_lowercase_letter_of_the_language() {
+        let mut predictor = bilingual();
+        predictor.learn("qızılgül qızılgül");
+        assert_eq!(suggest(&predictor, "QIZILG").as_deref(), Some("ÜL"));
+        assert_eq!(
+            predictor.fold_typed("QIZ", &predictor.dictionary.mix(&[])),
+            "qız"
+        );
+        assert_eq!(
+            predictor.fold_typed("INFORMAT", &predictor.dictionary.mix(&[])),
+            "informat"
+        );
+        assert_eq!(
+            predictor.fold_typed("IN", &predictor.dictionary.mix(&["thank", "you", "very"])),
+            "in"
+        );
+        assert_eq!(
+            Predictor::default().fold_typed("QIZ", &Predictor::default().dictionary.mix(&[])),
+            "qiz"
         );
     }
 

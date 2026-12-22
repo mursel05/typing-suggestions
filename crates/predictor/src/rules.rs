@@ -7,6 +7,7 @@ const ENGLISH: &str = include_str!("../data/en_rules.txt");
 pub struct Rules {
     alphabet: BTreeSet<char>,
     uppercase: HashMap<char, char>,
+    lowercase: HashMap<char, char>,
 }
 
 impl Rules {
@@ -17,9 +18,10 @@ impl Rules {
             match (fields.next(), fields.next(), fields.next()) {
                 (Some("alphabet"), Some(letters), None) => rules.alphabet.extend(letters.chars()),
                 (Some("uppercase"), Some(lower), Some(upper)) => {
-                    if let (Some(lower), Some(upper)) = (single_char(lower), single_char(upper)) {
-                        rules.uppercase.insert(lower, upper);
-                    }
+                    insert_pair(&mut rules.uppercase, lower, upper);
+                }
+                (Some("lowercase"), Some(upper), Some(lower)) => {
+                    insert_pair(&mut rules.lowercase, upper, lower);
                 }
                 _ => {}
             }
@@ -44,6 +46,16 @@ impl Rules {
     pub fn uppercase(&self, letter: char) -> Option<char> {
         self.uppercase.get(&letter).copied()
     }
+
+    pub fn lowercase(&self, letter: char) -> Option<char> {
+        self.lowercase.get(&letter).copied()
+    }
+}
+
+fn insert_pair(pairs: &mut HashMap<char, char>, from: &str, to: &str) {
+    if let (Some(from), Some(to)) = (single_char(from), single_char(to)) {
+        pairs.insert(from, to);
+    }
 }
 
 fn single_char(text: &str) -> Option<char> {
@@ -57,10 +69,12 @@ mod tests {
 
     #[test]
     fn reads_the_alphabet_and_capital_letters() {
-        let rules = Rules::parse("alphabet abə\r\nuppercase i İ\r\n");
+        let rules = Rules::parse("alphabet abə\r\nuppercase i İ\r\nlowercase I ı\r\n");
         assert_eq!(rules.alphabet().collect::<Vec<_>>(), ['a', 'b', 'ə']);
         assert_eq!(rules.uppercase('i'), Some('İ'));
         assert_eq!(rules.uppercase('a'), None);
+        assert_eq!(rules.lowercase('I'), Some('ı'));
+        assert_eq!(rules.lowercase('A'), None);
     }
 
     #[test]
