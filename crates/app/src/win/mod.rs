@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use engine::predictor::Predictor;
-use engine::{AppPaths, Config};
+use engine::{AppPaths, Config, packs};
 use simplelog::{LevelFilter, WriteLogger};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
@@ -144,6 +144,9 @@ fn disable_power_throttling() {
 }
 
 pub(crate) fn load_predictor(paths: &AppPaths, config: &Config) -> anyhow::Result<Predictor> {
+    for (language, error) in packs::load_configured(&paths.languages, &config.languages) {
+        log::warn!("could not load the {language:?} language files: {error}");
+    }
     let sealer = sealer(config);
     let (predictor, unreadable) =
         Predictor::load_or_recover(&paths.model, config.predictor_config(), &sealer)

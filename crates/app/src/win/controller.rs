@@ -2,10 +2,9 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
-use engine::predictor::Language;
 use engine::predictor::Predictor;
 use engine::update::{UpdateState, Version};
-use engine::{AppPaths, Config, Input, Session, Stats, app_name};
+use engine::{AppPaths, Config, Input, Language, Session, Stats, app_name, packs};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -13,9 +12,8 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND,
-    GetForegroundWindow, GetWindowThreadProcessId, IDYES, KillTimer, MB_DEFBUTTON2, MB_ICONWARNING,
-    MB_SETFOREGROUND, MB_YESNO, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer, WINEVENT_OUTOFCONTEXT,
+    GetForegroundWindow, GetWindowThreadProcessId, KillTimer, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_APP, WM_COPYDATA, WM_DESTROY, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
     WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
@@ -32,7 +30,7 @@ use super::overlay::Overlay;
 use super::settings::{self, SettingsAction, SettingsValues};
 use super::shared::{WM_APP_CARET, WM_APP_INPUT, WM_APP_TRAY, shared};
 use super::tray::{self, MenuCommand, Tray};
-use super::updater::{self, Job, Outcome};
+use super::updater::{self, Folders, Job, Outcome};
 
 const CLASS_NAME: PCWSTR = ipc::CONTROLLER_CLASS;
 const WM_APP_FOCUS: u32 = WM_APP + 3;
@@ -77,6 +75,8 @@ struct App {
     stats: Stats,
     update_state: UpdateState,
     available_update: Option<Version>,
+    language_queue: Vec<Language>,
+    reported_languages: HashSet<Language>,
 }
 
 pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::Result<HWND> {
@@ -156,6 +156,8 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
         stats,
         update_state,
         available_update,
+        language_queue: Vec::new(),
+        reported_languages: HashSet::new(),
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     shared().set_controller(hwnd);
@@ -188,20 +190,6 @@ fn is_own_window(window: HWND) -> bool {
     let mut process_id = 0u32;
     unsafe { GetWindowThreadProcessId(window, Some(&mut process_id)) };
     process_id == unsafe { GetCurrentProcessId() }
-}
-
-fn confirm_reset(hwnd: HWND) -> bool {
-    let answer = unsafe {
-        MessageBoxW(
-            Some(hwnd),
-            w!(
-                "Forget everything Typing Suggestions has learned from your typing? A backup of the current model is kept next to it."
-            ),
-            w!("Typing Suggestions"),
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
-        )
-    };
-    answer == IDYES
 }
 
 fn unix_seconds() -> u64 {
@@ -343,12 +331,9 @@ unsafe extern "system" fn controller_proc(
                 let state = tray::MenuState {
                     paused,
                     app: toggle,
-                    autostart: autostart::is_enabled(),
                     update: update.as_deref(),
                 };
-                if let Some(command) = tray::show_menu(hwnd, state)
-                    && (command != MenuCommand::ResetModel || confirm_reset(hwnd))
-                {
+                if let Some(command) = tray::show_menu(hwnd, state) {
                     with_app(|app| app.run_command(command));
                 }
             }
@@ -591,8 +576,7 @@ impl App {
             enabled: self.config.enabled,
             learn: self.config.learn,
             base_dictionary: self.config.base_dictionary,
-            english: self.config.languages.contains(&Language::English),
-            azerbaijani: self.config.languages.contains(&Language::Azerbaijani),
+            languages: self.config.languages.clone(),
             typo_correction: self.config.typo_correction,
             encrypt_model: self.config.encrypt_model,
             autostart: autostart::is_enabled(),
@@ -628,20 +612,23 @@ impl App {
     fn on_settings(&mut self) {
         for action in settings::take_actions() {
             match action {
-                SettingsAction::EditConfigFile => self.run_command(MenuCommand::EditConfigFile),
                 SettingsAction::Save(values) => self.apply_settings(values),
+                SettingsAction::CheckForUpdates => {
+                    self.start_update_job(Job::Check { manual: true });
+                }
+                SettingsAction::ExportWords => self.export_words(),
+                SettingsAction::ResetModel => {
+                    self.reset_model();
+                    settings::update_stats(&self.stats_text());
+                }
+                SettingsAction::ReloadConfig => self.reload_config(),
+                SettingsAction::EditConfigFile => self.edit_config_file(),
             }
         }
     }
 
     fn apply_settings(&mut self, values: SettingsValues) {
-        let mut languages = Vec::new();
-        if values.english {
-            languages.push(Language::English);
-        }
-        if values.azerbaijani {
-            languages.push(Language::Azerbaijani);
-        }
+        let languages = values.languages;
         self.config.enabled = values.enabled;
         self.config.learn = values.learn;
         self.config.base_dictionary = values.base_dictionary && !languages.is_empty();
@@ -666,8 +653,15 @@ impl App {
             log::error!("failed to change start with Windows: {error}");
         }
         self.session.set_learning(self.config.learn);
+        for (language, error) in
+            packs::load_configured(&self.paths.languages, &self.config.languages)
+        {
+            log::warn!("could not load the {language:?} language files: {error}");
+        }
         self.session
             .set_predictor_config(self.config.predictor_config());
+        self.reported_languages.clear();
+        self.queue_languages();
         if encryption_changed
             && let Err(error) = self
                 .session
@@ -846,50 +840,61 @@ impl App {
                 }
                 self.on_focus_changed();
             }
-            MenuCommand::ToggleAutostart => {
-                let enabled = !autostart::is_enabled();
-                match autostart::set_enabled(enabled) {
-                    Ok(()) => {
-                        log::info!("start with Windows {}", if enabled { "on" } else { "off" })
-                    }
-                    Err(error) => log::error!("failed to change start with Windows: {error}"),
-                }
-            }
-            MenuCommand::ExportWords => self.export_words(),
-            MenuCommand::ResetModel => self.reset_model(),
-            MenuCommand::OpenConfig => self.open_settings(),
-            MenuCommand::EditConfigFile => {
-                let path = HSTRING::from(self.paths.config.as_os_str());
-                unsafe {
-                    ShellExecuteW(
-                        None,
-                        w!("open"),
-                        w!("notepad.exe"),
-                        &path,
-                        PCWSTR::null(),
-                        SW_SHOWNORMAL,
-                    );
-                }
-            }
-            MenuCommand::ReloadConfig => match Config::load_or_create(&self.paths.config) {
-                Ok(config) => {
-                    self.overlay.apply(&config.overlay);
-                    self.session.set_learning(config.learn);
-                    self.session.set_predictor_config(config.predictor_config());
-                    self.config = config;
-                    self.on_focus_changed();
-                    log::info!("settings reloaded");
-                }
-                Err(error) => log::error!("failed to reload settings: {error}"),
-            },
+            MenuCommand::OpenSettings => self.open_settings(),
             MenuCommand::InstallUpdate => self.install_update(),
-            MenuCommand::CheckForUpdates => self.start_update_job(Job::Check { manual: true }),
             MenuCommand::Exit => {
                 self.hide();
                 let _ = unsafe { DestroyWindow(self.hwnd) };
             }
         }
     }
+    fn edit_config_file(&self) {
+        let path = HSTRING::from(self.paths.config.as_os_str());
+        unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                w!("notepad.exe"),
+                &path,
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    fn reload_config(&mut self) {
+        match Config::load_or_create(&self.paths.config) {
+            Ok(config) => {
+                self.overlay.apply(&config.overlay);
+                self.session.set_learning(config.learn);
+                for (language, error) in
+                    packs::load_configured(&self.paths.languages, &config.languages)
+                {
+                    log::warn!("could not load the {language:?} language files: {error}");
+                }
+                self.session.set_predictor_config(config.predictor_config());
+                self.config = config;
+                self.on_focus_changed();
+                if self.config.check_for_updates {
+                    self.queue_languages();
+                }
+                if let Err(error) = settings::open(
+                    self.hwnd,
+                    WM_APP_SETTINGS,
+                    self.settings_values(),
+                    &self.stats_text(),
+                ) {
+                    log::error!("failed to refresh settings: {error}");
+                }
+                log::info!("settings reloaded");
+            }
+            Err(error) => {
+                log::error!("failed to reload settings: {error}");
+                self.notify("Settings not reloaded", &error.to_string());
+            }
+        }
+    }
+
     fn notify(&self, title: &str, text: &str) {
         self.tray
             .notify(shared().paused.load(Ordering::Relaxed), title, text);
@@ -907,15 +912,96 @@ impl App {
 
     fn on_update_timer(&mut self) {
         unsafe { SetTimer(Some(self.hwnd), TIMER_UPDATE, UPDATE_TIMER_MS, None) };
-        if self.config.check_for_updates && self.update_state.is_due(unix_seconds()) {
+        if !self.config.check_for_updates {
+            self.report_missing_languages();
+            return;
+        }
+        if self.update_state.is_due(unix_seconds()) {
             self.start_update_job(Job::Check { manual: false });
+        }
+        self.queue_languages();
+    }
+
+    fn needed_languages(&self) -> Vec<Language> {
+        if !self.config.base_dictionary {
+            return Vec::new();
+        }
+        packs::needed(
+            &self.paths.languages,
+            &self.config.languages,
+            &Version::current().to_string(),
+            self.config.check_for_updates,
+        )
+    }
+
+    fn report_missing_languages(&mut self) {
+        for language in self.needed_languages() {
+            if self.reported_languages.insert(language) {
+                self.notify(
+                    "Language not downloaded",
+                    &format!(
+                        "{} is turned on but not downloaded. Open Settings and choose Save to download it.",
+                        language.name()
+                    ),
+                );
+            }
         }
     }
 
+    fn queue_languages(&mut self) {
+        self.language_queue = self.needed_languages();
+        self.start_next_language();
+    }
+
+    fn start_next_language(&mut self) {
+        let Some(&language) = self.language_queue.first() else {
+            return;
+        };
+        if !self.spawn_update_job(Job::Language { language }) {
+            return;
+        }
+        self.language_queue.remove(0);
+        if language.pack().is_none() && !self.reported_languages.contains(&language) {
+            self.notify(
+                "Downloading language",
+                &format!("Downloading the {} files.", language.name()),
+            );
+        }
+    }
+
+    fn on_language_ready(&mut self, language: Language) {
+        let newly_added = language.pack().is_none();
+        if let Err(error) = packs::load(&self.paths.languages, language) {
+            log::error!("could not load the downloaded {language:?} language files: {error}");
+            return;
+        }
+        self.session
+            .set_predictor_config(self.config.predictor_config());
+        self.hide();
+        settings::update_language_labels();
+        log::info!("the {language:?} language files are installed");
+        if newly_added {
+            self.notify(
+                "Language ready",
+                &format!("{} suggestions are on.", language.name()),
+            );
+        }
+    }
+
+    fn spawn_update_job(&self, job: Job) -> bool {
+        let folders = Folders {
+            downloads: self.paths.downloads.clone(),
+            languages: self.paths.languages.clone(),
+        };
+        updater::spawn(self.hwnd, WM_APP_UPDATE, job, folders)
+    }
+
     fn start_update_job(&mut self, job: Job) {
-        let started = updater::spawn(self.hwnd, WM_APP_UPDATE, job, self.paths.downloads.clone());
-        if !started && job != (Job::Check { manual: false }) {
-            self.notify("Typing Suggestions", "An update check is already running.");
+        if !self.spawn_update_job(job) && job != (Job::Check { manual: false }) {
+            self.notify(
+                "Typing Suggestions",
+                "A download or update check is already running.",
+            );
         }
     }
 
@@ -985,12 +1071,25 @@ impl App {
                     self.notify("Update failed", &format!("{error:#}"));
                 }
             }
+            Outcome::LanguageReady { language } => self.on_language_ready(language),
             Outcome::Failed { job, error } => {
                 log::warn!("update job {job:?} failed: {error}");
-                if job != (Job::Check { manual: false }) {
-                    self.notify("Update failed", &error);
+                match job {
+                    Job::Check { manual: false } => {}
+                    Job::Language { language } => {
+                        if language.pack().is_none() && self.reported_languages.insert(language) {
+                            self.notify(
+                                "Language download failed",
+                                &format!("{}: {error}", language.name()),
+                            );
+                        }
+                    }
+                    Job::Check { manual: true } | Job::Install { .. } => {
+                        self.notify("Update failed", &error);
+                    }
                 }
             }
         }
+        self.start_next_language();
     }
 }

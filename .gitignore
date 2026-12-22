@@ -1,5 +1,6 @@
 /target
 *.bin
 !crates/predictor/data/*.bin
+!crates/predictor/data/*/*.bin
 /dist
 /docs/ROADMAP.md

@@ -45,11 +45,23 @@ jobs:
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           & $iscc "/DAppVersion=$version" installer/typing-suggestions.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+      - name: Package languages
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist/languages -Force | Out-Null
+          Get-ChildItem crates/predictor/data -Directory | ForEach-Object {
+            $code = $_.Name
+            Get-ChildItem $_.FullName -File | ForEach-Object {
+              Copy-Item $_.FullName "dist/languages/lang-$code-$($_.Name)"
+            }
+          }
+          Copy-Item crates/predictor/data/README.md dist/languages/DATA-CREDITS.md
       - name: Checksums
         shell: pwsh
         run: |
           $files = @("typing-suggestions-$env:GITHUB_REF_NAME-windows-x64.zip",
-                     "dist/typing-suggestions-$env:GITHUB_REF_NAME-setup.exe")
+                     "dist/typing-suggestions-$env:GITHUB_REF_NAME-setup.exe") +
+            @(Get-ChildItem dist/languages -File | ForEach-Object FullName)
           $files | ForEach-Object {
             (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower() + "  " + (Split-Path $_ -Leaf)
           } | Out-File -Encoding ascii SHA256SUMS.txt
@@ -58,8 +70,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $languages = @(Get-ChildItem dist/languages -File | ForEach-Object FullName)
           gh release create $env:GITHUB_REF_NAME `
             "dist/typing-suggestions-$env:GITHUB_REF_NAME-setup.exe" `
             "typing-suggestions-$env:GITHUB_REF_NAME-windows-x64.zip" `
             SHA256SUMS.txt `
+            @languages `
             --draft --generate-notes --title $env:GITHUB_REF_NAME

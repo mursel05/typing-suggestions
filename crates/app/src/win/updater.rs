@@ -5,8 +5,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, bail, ensure};
+use engine::Language;
+use engine::packs::{self, PACK_FILES};
 use engine::update::{
-    self, CHECKSUMS_FILE, MAX_CHECKSUMS_BYTES, MAX_INSTALLER_BYTES, TrustedUrl, Version,
+    self, CHECKSUMS_FILE, MAX_CHECKSUMS_BYTES, MAX_INSTALLER_BYTES, MAX_LANGUAGE_FILE_BYTES,
+    TrustedUrl, Version,
 };
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, WPARAM};
 use windows::Win32::Networking::WinHttp::{
@@ -38,6 +41,7 @@ const TRANSFER_TIMEOUT_MS: i32 = 60_000;
 pub enum Job {
     Check { manual: bool },
     Install { version: Version },
+    Language { language: Language },
 }
 
 #[derive(Debug)]
@@ -50,16 +54,25 @@ pub enum Outcome {
         version: Version,
         installer: PathBuf,
     },
+    LanguageReady {
+        language: Language,
+    },
     Failed {
         job: Job,
         error: String,
     },
 }
 
+#[derive(Debug, Clone)]
+pub struct Folders {
+    pub downloads: PathBuf,
+    pub languages: PathBuf,
+}
+
 static BUSY: AtomicBool = AtomicBool::new(false);
 static OUTCOME: Mutex<Option<Outcome>> = Mutex::new(None);
 
-pub fn spawn(notify: HWND, message: u32, job: Job, downloads: PathBuf) -> bool {
+pub fn spawn(notify: HWND, message: u32, job: Job, folders: Folders) -> bool {
     if BUSY.swap(true, Ordering::AcqRel) {
         return false;
     }
@@ -67,7 +80,7 @@ pub fn spawn(notify: HWND, message: u32, job: Job, downloads: PathBuf) -> bool {
     let started = std::thread::Builder::new()
         .name("update".into())
         .spawn(move || {
-            let outcome = run(job, &downloads).unwrap_or_else(|error| Outcome::Failed {
+            let outcome = run(job, &folders).unwrap_or_else(|error| Outcome::Failed {
                 job,
                 error: format!("{error:#}"),
             });
@@ -97,7 +110,7 @@ pub fn take_outcome() -> Option<Outcome> {
         .take()
 }
 
-pub fn run(job: Job, downloads: &Path) -> anyhow::Result<Outcome> {
+pub fn run(job: Job, folders: &Folders) -> anyhow::Result<Outcome> {
     Ok(match job {
         Job::Check { manual } => Outcome::Checked {
             latest: latest_release()?,
@@ -105,8 +118,12 @@ pub fn run(job: Job, downloads: &Path) -> anyhow::Result<Outcome> {
         },
         Job::Install { version } => Outcome::Downloaded {
             version,
-            installer: download(version, downloads)?,
+            installer: download(version, &folders.downloads)?,
         },
+        Job::Language { language } => {
+            download_language(language, Version::current(), &folders.languages)?;
+            Outcome::LanguageReady { language }
+        }
     })
 }
 
@@ -146,6 +163,36 @@ pub fn download(version: Version, folder: &Path) -> anyhow::Result<PathBuf> {
         .with_context(|| format!("could not write {}", partial.display()))?;
     fs::rename(&partial, &path).with_context(|| format!("could not write {}", path.display()))?;
     Ok(path)
+}
+
+pub fn download_language(
+    language: Language,
+    version: Version,
+    folder: &Path,
+) -> anyhow::Result<()> {
+    let client = HttpClient::open()?;
+    let checksums = client.fetch(version.asset_path(CHECKSUMS_FILE), MAX_CHECKSUMS_BYTES)?;
+    let checksums = String::from_utf8(checksums).context("the checksum file is not text")?;
+    let mut files = Vec::new();
+    for file in PACK_FILES {
+        let name = update::language_asset_name(language.code(), file.name);
+        let Some(expected) = update::expected_sha256(&checksums, &name) else {
+            ensure!(
+                !file.required,
+                "release {version} has no {} files",
+                language.name()
+            );
+            continue;
+        };
+        let bytes = client.fetch(version.asset_path(&name), MAX_LANGUAGE_FILE_BYTES)?;
+        ensure!(
+            sha256(&bytes)? == expected,
+            "the downloaded {name} does not match its published SHA-256 checksum"
+        );
+        files.push((file.name, bytes));
+    }
+    packs::install(folder, language, &version.to_string(), &files)?;
+    Ok(())
 }
 
 pub fn launch_installer(installer: &Path) -> anyhow::Result<()> {

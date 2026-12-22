@@ -11,12 +11,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
     BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GetDlgItem,
-    HMENU, IsWindow, PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
-    SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE,
+    HMENU, IDYES, IsWindow, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW, PostMessageW,
+    RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSW,
+    WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
+
+use engine::Language;
 
 use super::icon::{IconSize, app_icon};
 
@@ -26,22 +28,25 @@ const WIDTH: i32 = 380;
 const ROW: i32 = 28;
 const MARGIN: i32 = 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsValues {
     pub enabled: bool,
     pub learn: bool,
     pub base_dictionary: bool,
-    pub english: bool,
-    pub azerbaijani: bool,
+    pub languages: Vec<Language>,
     pub typo_correction: bool,
     pub encrypt_model: bool,
     pub autostart: bool,
     pub check_for_updates: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsAction {
     Save(SettingsValues),
+    CheckForUpdates,
+    ExportWords,
+    ResetModel,
+    ReloadConfig,
     EditConfigFile,
 }
 
@@ -51,37 +56,54 @@ enum Control {
     Enabled = 101,
     Learn,
     BaseDictionary,
-    English,
-    Azerbaijani,
     TypoCorrection,
     EncryptModel,
     Autostart,
     CheckForUpdates,
     Stats,
     EditConfig,
+    ReloadConfig,
+    CheckNow,
+    ExportWords,
+    ResetModel,
     Save,
     Close,
+    FirstLanguage = 200,
 }
 
-const CHECKBOXES: [(Control, PCWSTR, i32); 9] = [
-    (Control::Enabled, w!("Show suggestions"), 0),
-    (Control::Learn, w!("Learn from my typing"), 0),
-    (Control::BaseDictionary, w!("Built-in dictionaries"), 0),
-    (Control::English, w!("English"), 20),
-    (Control::Azerbaijani, w!("Azerbaijani"), 20),
-    (Control::TypoCorrection, w!("Offer typo corrections"), 0),
+const LANGUAGE_INDENT: i32 = 20;
+const BUTTON_HEIGHT: i32 = 30;
+const BUTTON_GAP: i32 = 8;
+const BUTTON_WIDTH: i32 = (WIDTH - 2 * MARGIN - BUTTON_GAP) / 2;
+const TOOL_ROWS: i32 = 3;
+
+const OPTIONS_BEFORE_LANGUAGES: [(Control, PCWSTR); 3] = [
+    (Control::Enabled, w!("Show suggestions")),
+    (Control::Learn, w!("Learn from my typing")),
+    (Control::BaseDictionary, w!("Built-in dictionaries")),
+];
+
+const OPTIONS_AFTER_LANGUAGES: [(Control, PCWSTR); 4] = [
+    (Control::TypoCorrection, w!("Offer typo corrections")),
     (
         Control::EncryptModel,
         w!("Encrypt learned words (Windows DPAPI)"),
-        0,
     ),
-    (Control::Autostart, w!("Start with Windows"), 0),
-    (
-        Control::CheckForUpdates,
-        w!("Check GitHub for new versions once a day"),
-        0,
-    ),
+    (Control::Autostart, w!("Start with Windows")),
+    (Control::CheckForUpdates, w!("Automatic updates")),
 ];
+
+fn language_control(index: usize) -> i32 {
+    Control::FirstLanguage as i32 + index as i32
+}
+
+fn language_label(language: Language) -> String {
+    if language.pack().is_some() {
+        language.name().to_owned()
+    } else {
+        format!("{} (downloads when you save)", language.name())
+    }
+}
 
 thread_local! {
     static WINDOW: Cell<Option<HWND>> = const { Cell::new(None) };
@@ -108,7 +130,7 @@ pub fn open(
     if let Some(window) = WINDOW.with(Cell::get)
         && unsafe { IsWindow(Some(window)) }.as_bool()
     {
-        apply_values(window, values);
+        apply_values(window, &values);
         set_stats(window, stats);
         unsafe {
             let _ = ShowWindow(window, SW_SHOW);
@@ -129,11 +151,14 @@ pub fn open(
     unsafe { RegisterClassW(&class) };
 
     let dpi = unsafe { GetDpiForSystem() };
-    let checkbox_rows = CHECKBOXES.len() as i32;
+    let checkbox_rows = (OPTIONS_BEFORE_LANGUAGES.len()
+        + Language::all().count()
+        + OPTIONS_AFTER_LANGUAGES.len()) as i32;
     let stats_top = MARGIN + checkbox_rows * ROW + 8;
     let stats_height = 4 * 20;
     let buttons_top = stats_top + stats_height + 12;
-    let height = buttons_top + 30 + MARGIN;
+    let save_top = buttons_top + TOOL_ROWS * (BUTTON_HEIGHT + BUTTON_GAP) + 8;
+    let height = save_top + BUTTON_HEIGHT + MARGIN;
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     let mut rect = windows::Win32::Foundation::RECT {
         left: 0,
@@ -181,7 +206,7 @@ pub fn open(
     };
     FONT.with(|cell| cell.set(Some(font)));
 
-    let child = |class: PCWSTR, text: PCWSTR, style: i32, id: Control, x, y, w, h| unsafe {
+    let child = |class: PCWSTR, text: PCWSTR, style: i32, id: i32, x, y, w, h| unsafe {
         let control = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
@@ -192,7 +217,7 @@ pub fn open(
             scale(w, dpi),
             scale(h, dpi),
             Some(window),
-            Some(HMENU(id as i32 as usize as *mut _)),
+            Some(HMENU(id as usize as *mut _)),
             Some(instance.into()),
             None,
         );
@@ -206,12 +231,31 @@ pub fn open(
         }
     };
 
-    for (index, (control, label, indent)) in CHECKBOXES.into_iter().enumerate() {
+    let languages: Vec<(i32, HSTRING)> = Language::all()
+        .enumerate()
+        .map(|(index, language)| {
+            (
+                language_control(index),
+                HSTRING::from(language_label(language)),
+            )
+        })
+        .collect();
+    let option = |(control, label): (Control, PCWSTR)| (control as i32, label, 0);
+    let rows = OPTIONS_BEFORE_LANGUAGES
+        .into_iter()
+        .map(option)
+        .chain(
+            languages
+                .iter()
+                .map(|(id, label)| (*id, PCWSTR(label.as_ptr()), LANGUAGE_INDENT)),
+        )
+        .chain(OPTIONS_AFTER_LANGUAGES.into_iter().map(option));
+    for (index, (id, label, indent)) in rows.enumerate() {
         child(
             w!("BUTTON"),
             label,
             BS_AUTOCHECKBOX | WS_TABSTOP.0 as i32,
-            control,
+            id,
             MARGIN + indent,
             MARGIN + index as i32 * ROW,
             WIDTH - 2 * MARGIN - indent,
@@ -222,35 +266,68 @@ pub fn open(
         w!("STATIC"),
         w!(""),
         0,
-        Control::Stats,
+        Control::Stats as i32,
         MARGIN,
         stats_top,
         WIDTH - 2 * MARGIN,
         stats_height,
     );
-    let button_width = 108;
-    let gap = (WIDTH - 2 * MARGIN - 3 * button_width) / 2;
-    for (index, (control, label, style)) in [
-        (Control::EditConfig, w!("Edit config file"), BS_PUSHBUTTON),
-        (Control::Save, w!("Save"), BS_DEFPUSHBUTTON),
-        (Control::Close, w!("Close"), BS_PUSHBUTTON),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let left = MARGIN;
+    let right = MARGIN + BUTTON_WIDTH + BUTTON_GAP;
+    let tool_row = |row: i32| buttons_top + row * (BUTTON_HEIGHT + BUTTON_GAP);
+    let buttons = [
+        (
+            Control::CheckNow,
+            w!("Check for updates now"),
+            BS_PUSHBUTTON,
+            left,
+            tool_row(0),
+        ),
+        (
+            Control::ReloadConfig,
+            w!("Reload settings"),
+            BS_PUSHBUTTON,
+            right,
+            tool_row(0),
+        ),
+        (
+            Control::ExportWords,
+            w!("Export learned words"),
+            BS_PUSHBUTTON,
+            left,
+            tool_row(1),
+        ),
+        (
+            Control::ResetModel,
+            w!("Reset learned words..."),
+            BS_PUSHBUTTON,
+            right,
+            tool_row(1),
+        ),
+        (
+            Control::EditConfig,
+            w!("Edit config file"),
+            BS_PUSHBUTTON,
+            left,
+            tool_row(2),
+        ),
+        (Control::Save, w!("Save"), BS_DEFPUSHBUTTON, left, save_top),
+        (Control::Close, w!("Close"), BS_PUSHBUTTON, right, save_top),
+    ];
+    for (control, label, style, x, y) in buttons {
         child(
             w!("BUTTON"),
             label,
             style | WS_TABSTOP.0 as i32,
-            control,
-            MARGIN + index as i32 * (button_width + gap),
-            buttons_top,
-            button_width,
-            30,
+            control as i32,
+            x,
+            y,
+            BUTTON_WIDTH,
+            BUTTON_HEIGHT,
         );
     }
 
-    apply_values(window, values);
+    apply_values(window, &values);
     set_stats(window, stats);
     unsafe {
         let _ = ShowWindow(window, SW_SHOW);
@@ -267,62 +344,102 @@ pub fn update_stats(stats: &str) {
     }
 }
 
-fn item(window: HWND, control: Control) -> Option<HWND> {
-    unsafe { GetDlgItem(Some(window), control as i32) }.ok()
+pub fn update_language_labels() {
+    if let Some(window) = WINDOW.with(Cell::get)
+        && unsafe { IsWindow(Some(window)) }.as_bool()
+    {
+        for (index, language) in Language::all().enumerate() {
+            set_text(window, language_control(index), &language_label(language));
+        }
+    }
 }
 
-fn set_checked(window: HWND, control: Control, checked: bool) {
+fn item(window: HWND, control: i32) -> Option<HWND> {
+    unsafe { GetDlgItem(Some(window), control) }.ok()
+}
+
+fn set_text(window: HWND, control: i32, text: &str) {
+    if let Some(item) = item(window, control) {
+        let _ = unsafe { SetWindowTextW(item, &HSTRING::from(text)) };
+    }
+}
+
+fn set_checked(window: HWND, control: i32, checked: bool) {
     if let Some(item) = item(window, control) {
         unsafe { SendMessageW(item, BM_SETCHECK, Some(WPARAM(usize::from(checked))), None) };
     }
 }
 
-fn is_checked(window: HWND, control: Control) -> bool {
+fn is_checked(window: HWND, control: i32) -> bool {
     item(window, control).is_some_and(|item| {
         unsafe { SendMessageW(item, BM_GETCHECK, None, None) }.0 as usize == CHECKED
     })
 }
 
-fn apply_values(window: HWND, values: SettingsValues) {
-    set_checked(window, Control::Enabled, values.enabled);
-    set_checked(window, Control::Learn, values.learn);
-    set_checked(window, Control::BaseDictionary, values.base_dictionary);
-    set_checked(window, Control::English, values.english);
-    set_checked(window, Control::Azerbaijani, values.azerbaijani);
-    set_checked(window, Control::TypoCorrection, values.typo_correction);
-    set_checked(window, Control::EncryptModel, values.encrypt_model);
-    set_checked(window, Control::Autostart, values.autostart);
-    set_checked(window, Control::CheckForUpdates, values.check_for_updates);
+fn apply_values(window: HWND, values: &SettingsValues) {
+    let options = [
+        (Control::Enabled, values.enabled),
+        (Control::Learn, values.learn),
+        (Control::BaseDictionary, values.base_dictionary),
+        (Control::TypoCorrection, values.typo_correction),
+        (Control::EncryptModel, values.encrypt_model),
+        (Control::Autostart, values.autostart),
+        (Control::CheckForUpdates, values.check_for_updates),
+    ];
+    for (control, checked) in options {
+        set_checked(window, control as i32, checked);
+    }
+    for (index, language) in Language::all().enumerate() {
+        let control = language_control(index);
+        set_checked(window, control, values.languages.contains(&language));
+        set_text(window, control, &language_label(language));
+    }
     sync_language_boxes(window);
 }
 
 fn sync_language_boxes(window: HWND) {
-    let enabled = is_checked(window, Control::BaseDictionary);
-    for control in [Control::English, Control::Azerbaijani] {
-        if let Some(item) = item(window, control) {
+    let enabled = is_checked(window, Control::BaseDictionary as i32);
+    for index in 0..Language::all().count() {
+        if let Some(item) = item(window, language_control(index)) {
             let _ = unsafe { EnableWindow(item, enabled) };
         }
     }
 }
 
 fn read_values(window: HWND) -> SettingsValues {
+    let checked = |control: Control| is_checked(window, control as i32);
     SettingsValues {
-        enabled: is_checked(window, Control::Enabled),
-        learn: is_checked(window, Control::Learn),
-        base_dictionary: is_checked(window, Control::BaseDictionary),
-        english: is_checked(window, Control::English),
-        azerbaijani: is_checked(window, Control::Azerbaijani),
-        typo_correction: is_checked(window, Control::TypoCorrection),
-        encrypt_model: is_checked(window, Control::EncryptModel),
-        autostart: is_checked(window, Control::Autostart),
-        check_for_updates: is_checked(window, Control::CheckForUpdates),
+        enabled: checked(Control::Enabled),
+        learn: checked(Control::Learn),
+        base_dictionary: checked(Control::BaseDictionary),
+        languages: Language::all()
+            .enumerate()
+            .filter(|&(index, _)| is_checked(window, language_control(index)))
+            .map(|(_, language)| language)
+            .collect(),
+        typo_correction: checked(Control::TypoCorrection),
+        encrypt_model: checked(Control::EncryptModel),
+        autostart: checked(Control::Autostart),
+        check_for_updates: checked(Control::CheckForUpdates),
     }
 }
 
 fn set_stats(window: HWND, stats: &str) {
-    if let Some(item) = item(window, Control::Stats) {
-        let _ = unsafe { SetWindowTextW(item, &HSTRING::from(stats)) };
-    }
+    set_text(window, Control::Stats as i32, stats);
+}
+
+fn confirm_reset(window: HWND) -> bool {
+    let answer = unsafe {
+        MessageBoxW(
+            Some(window),
+            w!(
+                "Forget everything Typing Suggestions has learned from your typing? A backup of the current model is kept next to it."
+            ),
+            w!("Typing Suggestions"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        )
+    };
+    answer == IDYES
 }
 
 fn notify(action: SettingsAction) {
@@ -347,6 +464,14 @@ unsafe extern "system" fn settings_proc(
                     notify(SettingsAction::Save(read_values(window)))
                 }
                 id if id == Control::EditConfig as i32 => notify(SettingsAction::EditConfigFile),
+                id if id == Control::ReloadConfig as i32 => notify(SettingsAction::ReloadConfig),
+                id if id == Control::CheckNow as i32 => notify(SettingsAction::CheckForUpdates),
+                id if id == Control::ExportWords as i32 => notify(SettingsAction::ExportWords),
+                id if id == Control::ResetModel as i32 => {
+                    if confirm_reset(window) {
+                        notify(SettingsAction::ResetModel);
+                    }
+                }
                 id if id == Control::Close as i32 => {
                     let _ = unsafe { DestroyWindow(window) };
                 }

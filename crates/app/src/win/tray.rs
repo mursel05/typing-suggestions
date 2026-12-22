@@ -6,9 +6,9 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, MF_CHECKED, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, MF_GRAYED, MF_SEPARATOR,
+    MF_STRING, PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, WM_NULL,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -21,29 +21,17 @@ const ICON_ID: u32 = 1;
 pub enum MenuCommand {
     TogglePause,
     ToggleApp,
-    ToggleAutostart,
-    ExportWords,
-    ResetModel,
-    OpenConfig,
-    EditConfigFile,
-    ReloadConfig,
+    OpenSettings,
     InstallUpdate,
-    CheckForUpdates,
     Exit,
 }
 
 impl MenuCommand {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 5] = [
         Self::TogglePause,
         Self::ToggleApp,
-        Self::ToggleAutostart,
-        Self::ExportWords,
-        Self::ResetModel,
-        Self::OpenConfig,
-        Self::EditConfigFile,
-        Self::ReloadConfig,
+        Self::OpenSettings,
         Self::InstallUpdate,
-        Self::CheckForUpdates,
         Self::Exit,
     ];
 
@@ -138,7 +126,6 @@ pub struct AppToggle<'a> {
 pub struct MenuState<'a> {
     pub paused: bool,
     pub app: Option<AppToggle<'a>>,
-    pub autostart: bool,
     pub update: Option<&'a str>,
 }
 
@@ -146,7 +133,6 @@ pub fn show_menu(hwnd: HWND, state: MenuState) -> Option<MenuCommand> {
     let MenuState {
         paused,
         app,
-        autostart,
         update,
     } = state;
     let pause_label = HSTRING::from(if paused { "Resume" } else { "Pause" });
@@ -177,37 +163,8 @@ pub fn show_menu(hwnd: HWND, state: MenuState) -> Option<MenuCommand> {
             },
         ),
         (
-            MenuCommand::ToggleAutostart,
-            HSTRING::from("Start with Windows"),
-            if autostart {
-                MF_STRING | MF_CHECKED
-            } else {
-                MF_STRING
-            },
-        ),
-        (
-            MenuCommand::ExportWords,
-            HSTRING::from("Export learned words"),
-            MF_STRING,
-        ),
-        (
-            MenuCommand::ResetModel,
-            HSTRING::from("Reset learned words..."),
-            MF_STRING,
-        ),
-        (
-            MenuCommand::OpenConfig,
+            MenuCommand::OpenSettings,
             HSTRING::from("Settings..."),
-            MF_STRING,
-        ),
-        (
-            MenuCommand::ReloadConfig,
-            HSTRING::from("Reload settings"),
-            MF_STRING,
-        ),
-        (
-            MenuCommand::CheckForUpdates,
-            HSTRING::from("Check for updates"),
             MF_STRING,
         ),
         (MenuCommand::Exit, HSTRING::from("Exit"), MF_STRING),

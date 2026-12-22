@@ -11,6 +11,7 @@ pub const CHECKSUMS_FILE: &str = "SHA256SUMS.txt";
 pub const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 pub const MAX_CHECKSUMS_BYTES: usize = 16 * 1024;
 pub const MAX_INSTALLER_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_LANGUAGE_FILE_BYTES: usize = 32 * 1024 * 1024;
 
 const TRUSTED_HOSTS: &[&str] = &[
     RELEASES_HOST,
@@ -69,6 +70,10 @@ impl fmt::Display for Version {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}.{}.{}", self.major, self.minor, self.patch)
     }
+}
+
+pub fn language_asset_name(code: &str, file_name: &str) -> String {
+    format!("lang-{code}-{file_name}")
 }
 
 pub fn latest_release_path() -> String {
@@ -223,6 +228,7 @@ mod tests {
             version.asset_path(CHECKSUMS_FILE),
             "/mursel05/typing-suggestions/releases/download/v0.4.0/SHA256SUMS.txt"
         );
+        assert_eq!(language_asset_name("az", "words.txt"), "lang-az-words.txt");
         assert_eq!(
             latest_release_path(),
             "/mursel05/typing-suggestions/releases/latest"

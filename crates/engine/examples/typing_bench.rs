@@ -3,8 +3,8 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use engine::predictor::Predictor;
-use engine::{Config, Input, Session};
+use engine::predictor::{LanguagePack, Predictor};
+use engine::{Config, Input, Language, Session};
 
 struct CountingAllocator;
 
@@ -90,9 +90,18 @@ fn main() {
         .nth(1)
         .and_then(|value| value.parse().ok())
         .unwrap_or(DEFAULT_SOAK_KEYS);
-    let config = Config::default();
+    let config = Config {
+        languages: vec![Language::ENGLISH, Language::AZERBAIJANI],
+        ..Config::default()
+    };
 
     let started = Instant::now();
+    let pack = LanguagePack::parse(
+        include_str!("../../predictor/data/az/words.txt"),
+        None,
+        Some(include_bytes!("../../predictor/data/az/nwp.bin")),
+    );
+    Language::AZERBAIJANI.install(pack.expect("the bundled pack parses"));
     let predictor = Predictor::new(config.predictor_config());
     println!(
         "load: {:.0} ms, {:.1} MiB live heap",

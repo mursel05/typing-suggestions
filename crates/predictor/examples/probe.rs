@@ -1,4 +1,4 @@
-use predictor::{Language, Predictor, PredictorConfig};
+use predictor::{Language, LanguagePack, Predictor, PredictorConfig};
 
 const TEXTS: &[&str] = &[
     "Hello team, I wanted to remind everyone about tomorrow's meeting. Please bring your laptops because we will review the project schedule and discuss the budget. Thanks for your patience and understanding.",
@@ -47,9 +47,15 @@ fn main() {
     });
     let verbose = std::env::args().any(|arg| arg == "-v");
     let languages = if std::env::args().any(|arg| arg == "--az") {
-        vec![Language::English, Language::Azerbaijani]
+        let pack = LanguagePack::parse(
+            include_str!("../data/az/words.txt"),
+            None,
+            Some(include_bytes!("../data/az/nwp.bin")),
+        );
+        Language::AZERBAIJANI.install(pack.expect("the bundled pack parses"));
+        vec![Language::ENGLISH, Language::AZERBAIJANI]
     } else {
-        vec![Language::English]
+        vec![Language::ENGLISH]
     };
     let phrase_min: Option<f64> = option("--phrase").and_then(|v| v.parse().ok());
     let predictor = Predictor::new(PredictorConfig {

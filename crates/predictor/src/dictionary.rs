@@ -1,30 +1,14 @@
 use crate::tokenize::fold_case;
-use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
+use crate::language::Language;
 use crate::lexicon::Lexicon;
 
 pub const CONTEXT_WORDS: usize = 12;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Language {
-    #[serde(rename = "en")]
-    English,
-    #[serde(rename = "az")]
-    Azerbaijani,
-}
-
-impl Language {
-    pub fn lexicon(self) -> &'static Lexicon {
-        match self {
-            Self::English => Lexicon::english(),
-            Self::Azerbaijani => Lexicon::azerbaijani(),
-        }
-    }
-}
-
 #[derive(Debug, Default, Clone)]
 pub struct BaseDictionary {
-    lexicons: Vec<&'static Lexicon>,
+    lexicons: Vec<Arc<Lexicon>>,
     languages: Vec<Option<Language>>,
 }
 
@@ -32,7 +16,7 @@ pub struct BaseDictionary {
 pub struct LanguageMix(Vec<f64>);
 
 impl BaseDictionary {
-    pub fn new(lexicons: Vec<&'static Lexicon>) -> Self {
+    pub fn new(lexicons: Vec<Arc<Lexicon>>) -> Self {
         let languages = vec![None; lexicons.len()];
         Self {
             lexicons,
@@ -42,13 +26,17 @@ impl BaseDictionary {
 
     pub fn for_languages(languages: &[Language]) -> Self {
         let mut unique: Vec<Language> = Vec::new();
+        let mut lexicons = Vec::new();
         for &language in languages {
-            if !unique.contains(&language) {
+            if !unique.contains(&language)
+                && let Some(pack) = language.pack()
+            {
                 unique.push(language);
+                lexicons.push(pack.lexicon);
             }
         }
         Self {
-            lexicons: unique.iter().map(|language| language.lexicon()).collect(),
+            lexicons,
             languages: unique.into_iter().map(Some).collect(),
         }
     }
@@ -132,15 +120,11 @@ impl BaseDictionary {
 mod tests {
     use super::*;
 
-    fn leak(lexicon: Lexicon) -> &'static Lexicon {
-        Box::leak(Box::new(lexicon))
-    }
-
     fn bilingual() -> BaseDictionary {
-        let english = leak(Lexicon::parse(
+        let english = Arc::new(Lexicon::parse(
             "the 100\nbut 40\nthank 30\nyou 50\nbook 10\nmen 5\n",
         ));
-        let azerbaijani = leak(Lexicon::parse(
+        let azerbaijani = Arc::new(Lexicon::parse(
             "bu 100\nbir 80\nsən 40\nmən 60\nkitab 20\nsağ 30\nol 25\n",
         ));
         BaseDictionary::new(vec![english, azerbaijani])
@@ -179,18 +163,5 @@ mod tests {
         assert_eq!(words, vec!["bir", "book", "bu", "but"]);
         assert!(dictionary.contains("kitab"));
         assert!(dictionary.contains("book"));
-    }
-
-    #[test]
-    fn languages_parse_from_short_codes() {
-        #[derive(Deserialize)]
-        struct Wrapper {
-            languages: Vec<Language>,
-        }
-        let parsed: Wrapper = toml::from_str("languages = [\"en\", \"az\"]").unwrap();
-        assert_eq!(
-            parsed.languages,
-            vec![Language::English, Language::Azerbaijani]
-        );
     }
 }
