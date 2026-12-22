@@ -12,9 +12,8 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND,
-    GetForegroundWindow, GetWindowThreadProcessId, IDYES, KillTimer, MB_DEFBUTTON2, MB_ICONWARNING,
-    MB_SETFOREGROUND, MB_YESNO, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer, WINEVENT_OUTOFCONTEXT,
+    GetForegroundWindow, GetWindowThreadProcessId, KillTimer, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetTimer, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_APP, WM_COPYDATA, WM_DESTROY, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
     WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
@@ -193,20 +192,6 @@ fn is_own_window(window: HWND) -> bool {
     process_id == unsafe { GetCurrentProcessId() }
 }
 
-fn confirm_reset(hwnd: HWND) -> bool {
-    let answer = unsafe {
-        MessageBoxW(
-            Some(hwnd),
-            w!(
-                "Forget everything Typing Suggestions has learned from your typing? A backup of the current model is kept next to it."
-            ),
-            w!("Typing Suggestions"),
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
-        )
-    };
-    answer == IDYES
-}
-
 fn unix_seconds() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -346,12 +331,9 @@ unsafe extern "system" fn controller_proc(
                 let state = tray::MenuState {
                     paused,
                     app: toggle,
-                    autostart: autostart::is_enabled(),
                     update: update.as_deref(),
                 };
-                if let Some(command) = tray::show_menu(hwnd, state)
-                    && (command != MenuCommand::ResetModel || confirm_reset(hwnd))
-                {
+                if let Some(command) = tray::show_menu(hwnd, state) {
                     with_app(|app| app.run_command(command));
                 }
             }
@@ -630,8 +612,17 @@ impl App {
     fn on_settings(&mut self) {
         for action in settings::take_actions() {
             match action {
-                SettingsAction::EditConfigFile => self.run_command(MenuCommand::EditConfigFile),
                 SettingsAction::Save(values) => self.apply_settings(values),
+                SettingsAction::CheckForUpdates => {
+                    self.start_update_job(Job::Check { manual: true });
+                }
+                SettingsAction::ExportWords => self.export_words(),
+                SettingsAction::ResetModel => {
+                    self.reset_model();
+                    settings::update_stats(&self.stats_text());
+                }
+                SettingsAction::ReloadConfig => self.reload_config(),
+                SettingsAction::EditConfigFile => self.edit_config_file(),
             }
         }
     }
@@ -849,53 +840,61 @@ impl App {
                 }
                 self.on_focus_changed();
             }
-            MenuCommand::ToggleAutostart => {
-                let enabled = !autostart::is_enabled();
-                match autostart::set_enabled(enabled) {
-                    Ok(()) => {
-                        log::info!("start with Windows {}", if enabled { "on" } else { "off" })
-                    }
-                    Err(error) => log::error!("failed to change start with Windows: {error}"),
-                }
-            }
-            MenuCommand::ExportWords => self.export_words(),
-            MenuCommand::ResetModel => self.reset_model(),
-            MenuCommand::OpenConfig => self.open_settings(),
-            MenuCommand::EditConfigFile => {
-                let path = HSTRING::from(self.paths.config.as_os_str());
-                unsafe {
-                    ShellExecuteW(
-                        None,
-                        w!("open"),
-                        w!("notepad.exe"),
-                        &path,
-                        PCWSTR::null(),
-                        SW_SHOWNORMAL,
-                    );
-                }
-            }
-            MenuCommand::ReloadConfig => match Config::load_or_create(&self.paths.config) {
-                Ok(config) => {
-                    self.overlay.apply(&config.overlay);
-                    self.session.set_learning(config.learn);
-                    self.session.set_predictor_config(config.predictor_config());
-                    self.config = config;
-                    self.on_focus_changed();
-                    log::info!("settings reloaded");
-                    if self.config.check_for_updates {
-                        self.queue_languages();
-                    }
-                }
-                Err(error) => log::error!("failed to reload settings: {error}"),
-            },
+            MenuCommand::OpenSettings => self.open_settings(),
             MenuCommand::InstallUpdate => self.install_update(),
-            MenuCommand::CheckForUpdates => self.start_update_job(Job::Check { manual: true }),
             MenuCommand::Exit => {
                 self.hide();
                 let _ = unsafe { DestroyWindow(self.hwnd) };
             }
         }
     }
+    fn edit_config_file(&self) {
+        let path = HSTRING::from(self.paths.config.as_os_str());
+        unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                w!("notepad.exe"),
+                &path,
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    fn reload_config(&mut self) {
+        match Config::load_or_create(&self.paths.config) {
+            Ok(config) => {
+                self.overlay.apply(&config.overlay);
+                self.session.set_learning(config.learn);
+                for (language, error) in
+                    packs::load_configured(&self.paths.languages, &config.languages)
+                {
+                    log::warn!("could not load the {language:?} language files: {error}");
+                }
+                self.session.set_predictor_config(config.predictor_config());
+                self.config = config;
+                self.on_focus_changed();
+                if self.config.check_for_updates {
+                    self.queue_languages();
+                }
+                if let Err(error) = settings::open(
+                    self.hwnd,
+                    WM_APP_SETTINGS,
+                    self.settings_values(),
+                    &self.stats_text(),
+                ) {
+                    log::error!("failed to refresh settings: {error}");
+                }
+                log::info!("settings reloaded");
+            }
+            Err(error) => {
+                log::error!("failed to reload settings: {error}");
+                self.notify("Settings not reloaded", &error.to_string());
+            }
+        }
+    }
+
     fn notify(&self, title: &str, text: &str) {
         self.tray
             .notify(shared().paused.load(Ordering::Relaxed), title, text);

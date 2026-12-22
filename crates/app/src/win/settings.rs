@@ -11,10 +11,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
     BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GetDlgItem,
-    HMENU, IsWindow, PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
-    SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE,
+    HMENU, IDYES, IsWindow, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW, PostMessageW,
+    RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSW,
+    WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -43,6 +43,10 @@ pub struct SettingsValues {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsAction {
     Save(SettingsValues),
+    CheckForUpdates,
+    ExportWords,
+    ResetModel,
+    ReloadConfig,
     EditConfigFile,
 }
 
@@ -58,12 +62,20 @@ enum Control {
     CheckForUpdates,
     Stats,
     EditConfig,
+    ReloadConfig,
+    CheckNow,
+    ExportWords,
+    ResetModel,
     Save,
     Close,
     FirstLanguage = 200,
 }
 
 const LANGUAGE_INDENT: i32 = 20;
+const BUTTON_HEIGHT: i32 = 30;
+const BUTTON_GAP: i32 = 8;
+const BUTTON_WIDTH: i32 = (WIDTH - 2 * MARGIN - BUTTON_GAP) / 2;
+const TOOL_ROWS: i32 = 3;
 
 const OPTIONS_BEFORE_LANGUAGES: [(Control, PCWSTR); 3] = [
     (Control::Enabled, w!("Show suggestions")),
@@ -145,7 +157,8 @@ pub fn open(
     let stats_top = MARGIN + checkbox_rows * ROW + 8;
     let stats_height = 4 * 20;
     let buttons_top = stats_top + stats_height + 12;
-    let height = buttons_top + 30 + MARGIN;
+    let save_top = buttons_top + TOOL_ROWS * (BUTTON_HEIGHT + BUTTON_GAP) + 8;
+    let height = save_top + BUTTON_HEIGHT + MARGIN;
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     let mut rect = windows::Win32::Foundation::RECT {
         left: 0,
@@ -259,25 +272,58 @@ pub fn open(
         WIDTH - 2 * MARGIN,
         stats_height,
     );
-    let button_width = 108;
-    let gap = (WIDTH - 2 * MARGIN - 3 * button_width) / 2;
-    for (index, (control, label, style)) in [
-        (Control::EditConfig, w!("Edit config file"), BS_PUSHBUTTON),
-        (Control::Save, w!("Save"), BS_DEFPUSHBUTTON),
-        (Control::Close, w!("Close"), BS_PUSHBUTTON),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let left = MARGIN;
+    let right = MARGIN + BUTTON_WIDTH + BUTTON_GAP;
+    let tool_row = |row: i32| buttons_top + row * (BUTTON_HEIGHT + BUTTON_GAP);
+    let buttons = [
+        (
+            Control::CheckNow,
+            w!("Check for updates now"),
+            BS_PUSHBUTTON,
+            left,
+            tool_row(0),
+        ),
+        (
+            Control::ReloadConfig,
+            w!("Reload settings"),
+            BS_PUSHBUTTON,
+            right,
+            tool_row(0),
+        ),
+        (
+            Control::ExportWords,
+            w!("Export learned words"),
+            BS_PUSHBUTTON,
+            left,
+            tool_row(1),
+        ),
+        (
+            Control::ResetModel,
+            w!("Reset learned words..."),
+            BS_PUSHBUTTON,
+            right,
+            tool_row(1),
+        ),
+        (
+            Control::EditConfig,
+            w!("Edit config file"),
+            BS_PUSHBUTTON,
+            left,
+            tool_row(2),
+        ),
+        (Control::Save, w!("Save"), BS_DEFPUSHBUTTON, left, save_top),
+        (Control::Close, w!("Close"), BS_PUSHBUTTON, right, save_top),
+    ];
+    for (control, label, style, x, y) in buttons {
         child(
             w!("BUTTON"),
             label,
             style | WS_TABSTOP.0 as i32,
             control as i32,
-            MARGIN + index as i32 * (button_width + gap),
-            buttons_top,
-            button_width,
-            30,
+            x,
+            y,
+            BUTTON_WIDTH,
+            BUTTON_HEIGHT,
         );
     }
 
@@ -382,6 +428,20 @@ fn set_stats(window: HWND, stats: &str) {
     set_text(window, Control::Stats as i32, stats);
 }
 
+fn confirm_reset(window: HWND) -> bool {
+    let answer = unsafe {
+        MessageBoxW(
+            Some(window),
+            w!(
+                "Forget everything Typing Suggestions has learned from your typing? A backup of the current model is kept next to it."
+            ),
+            w!("Typing Suggestions"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        )
+    };
+    answer == IDYES
+}
+
 fn notify(action: SettingsAction) {
     PENDING.with(|pending| pending.borrow_mut().push(action));
     if let Some((controller, message)) = NOTIFY.with(Cell::get) {
@@ -404,6 +464,14 @@ unsafe extern "system" fn settings_proc(
                     notify(SettingsAction::Save(read_values(window)))
                 }
                 id if id == Control::EditConfig as i32 => notify(SettingsAction::EditConfigFile),
+                id if id == Control::ReloadConfig as i32 => notify(SettingsAction::ReloadConfig),
+                id if id == Control::CheckNow as i32 => notify(SettingsAction::CheckForUpdates),
+                id if id == Control::ExportWords as i32 => notify(SettingsAction::ExportWords),
+                id if id == Control::ResetModel as i32 => {
+                    if confirm_reset(window) {
+                        notify(SettingsAction::ResetModel);
+                    }
+                }
                 id if id == Control::Close as i32 => {
                     let _ = unsafe { DestroyWindow(window) };
                 }
