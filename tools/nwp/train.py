@@ -27,20 +27,26 @@ def open_text(path: Path):
     return open(path, "r", encoding="utf-8", errors="replace")
 
 
+def tokenized(lines):
+    for line in lines:
+        for part in SENTENCE_END.split(line):
+            words = [fold_case(word) for word in WORD.findall(part)]
+            if 2 <= len(words) <= 40:
+                yield words
+
+
+def fields(handle, column: int, language: str | None):
+    for line in handle:
+        parts = line.rstrip("\n").split("\t")
+        if language is not None and (len(parts) < 2 or parts[1] != language):
+            continue
+        if len(parts) > column:
+            yield parts[column]
+
+
 def sentences(path: Path, column: int | None, language: str | None):
     with open_text(path) as handle:
-        for line in handle:
-            if column is not None:
-                fields = line.rstrip("\n").split("\t")
-                if language is not None and (len(fields) < 2 or fields[1] != language):
-                    continue
-                if len(fields) <= column:
-                    continue
-                line = fields[column]
-            for part in SENTENCE_END.split(line):
-                words = [fold_case(word) for word in WORD.findall(part)]
-                if 2 <= len(words) <= 40:
-                    yield words
+        yield from tokenized(handle if column is None else fields(handle, column, language))
 
 
 def sample(stream, limit: int):
@@ -99,6 +105,19 @@ def batches(encoded, batch_size, max_len, epoch, skip=0):
         yield inputs, targets
 
 
+def pick_device(name: str) -> torch.device:
+    if name == "auto":
+        name = "cuda" if torch.cuda.is_available() else "cpu"
+    device = torch.device(name)
+    if device.type == "cuda":
+        if not torch.cuda.is_available():
+            raise SystemExit("--device cuda was given but PyTorch sees no CUDA GPU")
+        print(f"training on {torch.cuda.get_device_name(device)}", flush=True)
+    else:
+        print("training on CPU", flush=True)
+    return device
+
+
 def save_checkpoint(path: Path, model, optimizer, scheduler, step, steps, vocab):
     partial = path.with_suffix(path.suffix + ".tmp")
     torch.save(
@@ -115,11 +134,12 @@ def save_checkpoint(path: Path, model, optimizer, scheduler, step, steps, vocab)
     partial.replace(path)
 
 
-def evaluate(model, encoded, batch_size, max_len):
+def evaluate(model, encoded, batch_size, max_len, device):
     model.eval()
     loss_sum, count, correct = 0.0, 0, 0
     with torch.no_grad():
         for inputs, targets in batches(encoded, batch_size, max_len, 0):
+            inputs, targets = inputs.to(device), targets.to(device)
             logits = model(inputs)
             mask = targets != -100
             loss_sum += nn.functional.cross_entropy(
@@ -132,7 +152,7 @@ def evaluate(model, encoded, batch_size, max_len):
 
 
 def export(model, vocab, path: Path):
-    embedding = model.embedding.weight.detach().float()
+    embedding = model.embedding.weight.detach().float().cpu()
     scale = embedding.abs().max(dim=1).values.clamp(min=1e-8) / 127.0
     quantized = torch.round(embedding / scale[:, None]).clamp(-127, 127).to(torch.int8)
     hidden = embedding.shape[1]
@@ -145,11 +165,11 @@ def export(model, vocab, path: Path):
             out.write(data)
         out.write(quantized.numpy().tobytes())
         out.write(scale.numpy().astype("<f4").tobytes())
-        out.write(model.bias.detach().numpy().astype("<f4").tobytes())
+        out.write(model.bias.detach().cpu().numpy().astype("<f4").tobytes())
         lstm = model.lstm
         for tensor in (lstm.weight_ih_l0, lstm.weight_hh_l0):
-            out.write(tensor.detach().numpy().astype("<f4").tobytes())
-        bias = (lstm.bias_ih_l0 + lstm.bias_hh_l0).detach()
+            out.write(tensor.detach().cpu().numpy().astype("<f4").tobytes())
+        bias = (lstm.bias_ih_l0 + lstm.bias_hh_l0).detach().cpu()
         out.write(bias.numpy().astype("<f4").tobytes())
 
 
@@ -169,6 +189,7 @@ def main():
     parser.add_argument("--threads", type=int, default=0)
     parser.add_argument("--checkpoint", type=Path, default=None)
     parser.add_argument("--checkpoint-every", type=int, default=500)
+    parser.add_argument("--device", default="auto")
     args = parser.parse_args()
 
     random.seed(1)
@@ -188,14 +209,15 @@ def main():
     coverage = 1 - sum(counts[w] for w in counts if w not in index) / max(sum(counts.values()), 1)
     print(f"{len(train)} sentences, {tokens} tokens, vocab {len(vocab)}, coverage {coverage:.3f}", flush=True)
 
-    model = Model(len(vocab), args.hidden)
+    device = pick_device(args.device)
+    model = Model(len(vocab), args.hidden).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=3e-3)
     steps = args.epochs * math.ceil(len(train) / args.batch)
     scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=3e-3, total_steps=steps)
     per_epoch = math.ceil(len(train) / args.batch)
     step = 0
     if args.checkpoint and args.checkpoint.exists():
-        state = torch.load(args.checkpoint, weights_only=False)
+        state = torch.load(args.checkpoint, map_location=device, weights_only=False)
         if state["vocab"] != vocab or state["steps"] != steps:
             raise SystemExit(f"{args.checkpoint} was made with a different corpus or settings")
         model.load_state_dict(state["model"])
@@ -206,6 +228,7 @@ def main():
     started = time.time()
     for epoch in range(step // per_epoch, args.epochs):
         for inputs, targets in batches(train, args.batch, args.max_len, epoch, step - epoch * per_epoch):
+            inputs, targets = inputs.to(device, non_blocking=True), targets.to(device, non_blocking=True)
             logits = model(inputs)
             loss = nn.functional.cross_entropy(
                 logits.reshape(-1, logits.shape[-1]), targets.reshape(-1), ignore_index=-100
@@ -221,7 +244,7 @@ def main():
                 print(f"epoch {epoch} step {step}/{steps} loss {loss.item():.3f} {elapsed / 60:.1f} min", flush=True)
             if args.checkpoint and step % args.checkpoint_every == 0:
                 save_checkpoint(args.checkpoint, model, optimizer, scheduler, step, steps, vocab)
-        perplexity, accuracy = evaluate(model, valid, args.batch, args.max_len)
+        perplexity, accuracy = evaluate(model, valid, args.batch, args.max_len, device)
         print(f"epoch {epoch} valid perplexity {perplexity:.1f} top1 {accuracy:.3f}", flush=True)
         export(model, vocab, args.out)
         print(f"exported {args.out} ({args.out.stat().st_size / 1e6:.1f} MB)", flush=True)
