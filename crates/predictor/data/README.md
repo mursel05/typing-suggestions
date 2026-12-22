@@ -18,6 +18,8 @@ MIT License notice for the source dataset:
 >
 > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+`en_rules.txt` and `az/rules.txt` are written for this project. They hold the letters tried when fixing a typo (`alphabet`) and letter cases that differ from the Unicode default (`uppercase`, `lowercase`).
+
 `en_nwp.bin` is a small word-level LSTM next-word model (20,000-word vocabulary, 128 units, int8 tied embedding) trained with `tools/nwp/train.py` on the English sentences of [Tatoeba](https://tatoeba.org) (CC BY 2.0 FR). The model is a derived work of that corpus and is distributed under the same licence.
 
 `az/nwp.bin` is a stem and suffix version of that model for Azerbaijani (18,000 stems and about 1,600 endings learned from the corpus, 128 units, int8 embeddings), trained with `tools/nwp/train_subword.py` on 3M sentences sampled from the articles of [Azerbaijani Wikipedia](https://az.wikipedia.org) (dump of 2026-12-01, text extracted with `tools/nwp/wiki_text.py`), licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), plus the Azerbaijani sentences of [Tatoeba](https://tatoeba.org) (CC BY 2.0 FR). The model is distributed under CC BY-SA 4.0.

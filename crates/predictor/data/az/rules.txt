@@ -1,0 +1,3 @@
+alphabet abcçdeəfgğhxıijkqlmnoöprsştuüvyz
+uppercase i İ
+lowercase I ı

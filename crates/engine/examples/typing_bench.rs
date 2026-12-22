@@ -100,6 +100,7 @@ fn main() {
         include_str!("../../predictor/data/az/words.txt"),
         None,
         Some(include_bytes!("../../predictor/data/az/nwp.bin")),
+        Some(include_str!("../../predictor/data/az/rules.txt")),
     );
     Language::AZERBAIJANI.install(pack.expect("the bundled pack parses"));
     let predictor = Predictor::new(config.predictor_config());
