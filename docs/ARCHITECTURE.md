@@ -63,7 +63,7 @@ The hook thread runs at time-critical priority and the process opts out of Windo
 
 - Typing is suspended (nothing queued, nothing learned) when the focused control is a password field (UI Automation `IsPassword`, or a Win32 `ES_PASSWORD` edit) or the foreground process is on `blocked_apps`.
 - Defaults block password managers, terminals, IDEs with their own completion, and remote-desktop clients (Tab has meaning there).
-- Tokens with more than two digits (card numbers, codes, phone numbers) are never learned.
+- Words without letters are never learned. Plain words with more than two digits, and compound tokens (emails, links, versions, paths) with six or more digits in a row, are never learned.
 - `learn = false` keeps suggesting from the existing model without updating it.
 - The model lives at `%LOCALAPPDATA%\typing-suggestions\model.bin`, encrypted with DPAPI for the current Windows user, and never leaves the machine.
 - The only network code is in `crates/app/src/win/updater.rs`: the update check and the language downloads (WinHTTP, GET only, no cookies, redirects followed only to GitHub hosts, every downloaded file verified against `SHA256SUMS.txt`). `crates/engine/tests/privacy_guard.rs` fails CI if network APIs appear anywhere else or if the updater references typing data.
@@ -78,10 +78,3 @@ The hook thread runs at time-critical priority and the process opts out of Windo
 - Azerbaijani words take long chains of endings, so the Azerbaijani next-word model predicts a stem (18,000) and then its ending (about 1,600) instead of a whole word. Each word is split once into the best-scoring stem plus at most one compound ending (`danış` + `malıyam`), so the LSTM still takes one step per word and the file stays about 3.6 MB. This covers 90% of held-out Wikipedia words instead of 77%, and 94% of everyday Tatoeba sentences. While you type a word, the model also proposes stem + ending forms that are missing from the 30k dictionary, which then compete with the dictionary's words. Numbers keep their endings as context (`1918-ci` → `ildə`). Endings are only computed for stems with probability at least 1e-5; rarer stems use the ending's average share.
 - The next-word model keeps its last 8 distributions (keyed by context), so the sentence prior and each phrase step are computed once per context, not on every keystroke. A distribution costs about 0.8 ms on an i5-class CPU.
 - Casing follows the most frequent mid-sentence form; an all-caps prefix gives an all-caps suggestion.
-
-## Roadmap
-
-1. MVP: n-gram layer, keystroke context, Win32 + MSAA caret, privacy gate, tray.
-2. UI Automation text context and caret (done); per-app enable/disable from the tray; autostart.
-3. Local LLM layer (llama.cpp via `llama-cpp-2`, or ONNX Runtime) for longer completions, ranked against the n-gram layer and run off the controller thread with cancellation.
-4. Installer, signed binary, settings UI.

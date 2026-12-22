@@ -4,3 +4,4 @@
 !crates/predictor/data/*/*.bin
 /dist
 /docs/ROADMAP.md
+__pycache__/
