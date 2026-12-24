@@ -4,7 +4,7 @@ Typing Suggestions does not collect, send or sell personal data. There are no ac
 
 ## What stays on your computer
 
-What the app learns from your typing, its settings, usage counts and log are kept in your Windows profile under `%LOCALAPPDATA%\typing-suggestions` and `%APPDATA%\typing-suggestions`. The learned model is encrypted with Windows DPAPI by default. Nothing is learned in detected password fields or in blocked apps. **Export learned words** in Settings writes an unencrypted text file, only when you ask for it. You can reset what was learned in Settings, and the uninstaller offers to delete everything.
+What the app learns from your typing, its settings, usage counts and log are kept in your Windows profile under `%LOCALAPPDATA%\typing-suggestions` and `%APPDATA%\typing-suggestions`. The learned model is encrypted with Windows DPAPI by default. Nothing is learned in detected password fields or in blocked apps. **Export learned words** in Settings writes an unencrypted text file where you choose to save it, only when you ask for it. You can reset what was learned in Settings, and the uninstaller offers to delete everything except files you exported to another folder.
 
 ## Network requests
 
