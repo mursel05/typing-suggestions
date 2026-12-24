@@ -94,6 +94,8 @@ Any change to the format or the math must be made in both the training scripts a
 2. Push a tag `v<version>`. `.github/workflows/release.yml` fails if it does not match the package version, then creates a draft release.
 3. A maintainer publishes the draft.
 
+Releases are signed through SignPath only when the repository variable `SIGNPATH_ORGANIZATION_ID` is set; otherwise the workflow builds them unsigned. Each signed release needs two approvals in SignPath (binaries, then installer). The artifact configurations in `.signpath/artifact-configurations/` are copies of the ones set up in SignPath and enforce the product name and version, so keep `crates/app/app.rc` and the installer's version info in step with them.
+
 Do not tag or publish without the maintainer's approval: installed apps update from published releases. Keep the asset names `typing-suggestions-v<version>-setup.exe` and `SHA256SUMS.txt`, because the updater in shipped versions depends on them (`crates/engine/src/update.rs`).
 
 ## Code conventions
