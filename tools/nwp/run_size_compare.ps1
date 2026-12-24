@@ -63,7 +63,7 @@ if (-not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) {
     Fail "nvidia-smi not found. Install the NVIDIA driver (NVIDIA App or nvidia.com/drivers) and rerun."
 }
 $smi = (& nvidia-smi) -join "`n"
-if ($smi -notmatch "CUDA Version:\s*(\d+)\.(\d+)") { Fail "nvidia-smi did not report a CUDA version:`n$smi" }
+if ($smi -notmatch "CUDA(?: UMD)? Version:\s*(\d+)\.(\d+)") { Fail "nvidia-smi did not report a CUDA version:`n$smi" }
 $DriverCuda = [int]$Matches[1] * 10 + [int]$Matches[2]
 $gpu = (& nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader) -join "; "
 Step "GPU: $gpu, driver supports CUDA $($Matches[1]).$($Matches[2])"
