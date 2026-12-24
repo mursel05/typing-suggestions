@@ -21,6 +21,7 @@ const MIN_PREFIX_CHARS: usize = 2;
 const TYPO_MIN_PREFIX_CHARS: usize = 4;
 const NEURAL_WEIGHT: f64 = 0.8;
 const NEURAL_COMPLETIONS: usize = 8;
+const NEURAL_MIN_GENERATED_PROBABILITY: f32 = 1e-10;
 const NEURAL_MIN_LANGUAGE_WEIGHT: f64 = 0.5;
 const TYPO_SCAN_PER_VARIANT: usize = 256;
 const TYPO_MIN_SHARE: f64 = 0.5;
@@ -740,6 +741,7 @@ impl Predictor {
                     .model
                     .completions(&neural.distribution, prefix, NEURAL_COMPLETIONS)
             })
+            .filter(|&(_, probability)| probability >= NEURAL_MIN_GENERATED_PROBABILITY)
             .map(|(word, _)| word)
             .collect();
         candidates.extend(generated.iter().cloned());

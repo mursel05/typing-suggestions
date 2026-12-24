@@ -26,6 +26,31 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --release -p typing-suggestions
+      - name: Check executable metadata
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'typing-suggestions' | Select-Object -ExpandProperty version
+          foreach ($name in "typing-suggestions.exe", "tsg.exe") {
+            $info = (Get-Item "target/release/$name").VersionInfo
+            if ($info.ProductName -cne 'Typing Suggestions') { throw "$name product name is '$($info.ProductName)'" }
+            if ($info.ProductVersion -cne $version) { throw "$name product version is '$($info.ProductVersion)'" }
+          }
+      - name: Check installer metadata
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'typing-suggestions' | Select-Object -ExpandProperty version
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+          }
+          & $iscc /Qp "/DAppVersion=$version" installer/typing-suggestions.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+          $info = (Get-Item "dist/typing-suggestions-v$version-setup.exe").VersionInfo
+          Write-Host "installer product name '$($info.ProductName)' version '$($info.ProductVersion)'"
+          if ($info.ProductName.Trim() -cne 'Typing Suggestions') { throw "installer product name is wrong" }
+          if ($info.ProductVersion.Trim() -cne $version) { throw "installer product version is wrong" }
       - uses: actions/upload-artifact@v4
         with:
           name: typing-suggestions-windows-x64

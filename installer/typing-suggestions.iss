@@ -16,6 +16,10 @@
 AppId={{5ADB47AF-0576-4E55-84C7-F7253470169A}
 AppName={#AppName}
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
+VersionInfoProductName={#AppName}
+VersionInfoProductVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher=Mursal Haxverdiyev
 AppPublisherURL=https://github.com/mursel05/typing-suggestions

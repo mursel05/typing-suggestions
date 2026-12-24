@@ -6,7 +6,7 @@ Copilot-style inline word and phrase suggestions in every Windows app. Type, see
 
 ## Install
 
-Download `typing-suggestions-vX.Y.Z-setup.exe` from [Releases](https://github.com/mursel05/typing-suggestions/releases) and run it. It installs for your Windows account only (no admin rights) into `%LOCALAPPDATA%\Programs\Typing Suggestions`, adds a **Typing Suggestions** Start menu entry, and optionally starts with Windows and puts the `tsg` command on your PATH. The installer and exe are not code-signed yet, so SmartScreen may warn: choose "More info" > "Run anyway".
+Download `typing-suggestions-vX.Y.Z-setup.exe` from [Releases](https://github.com/mursel05/typing-suggestions/releases) and run it. It installs for your Windows account only (no admin rights) into `%LOCALAPPDATA%\Programs\Typing Suggestions`, adds a **Typing Suggestions** Start menu entry, and optionally starts with Windows and puts the `tsg` command on your PATH. The installer and exe are not code-signed yet (see [Code signing policy](#code-signing-policy)), so SmartScreen may warn: choose "More info" > "Run anyway".
 
 The app lives in the tray. Opening it from the Start menu while it is already running brings up its settings window instead of starting a second copy.
 
@@ -100,6 +100,23 @@ cargo clippy --workspace --all-targets
 ## Data
 
 The English base dictionary is derived from [FrequencyWords](https://github.com/hermitdave/FrequencyWords) (CC BY-SA 4.0) and the downloadable Azerbaijani one from [LocalDoc/azerbaijani_words_frequency](https://huggingface.co/datasets/LocalDoc/azerbaijani_words_frequency) (MIT); see [crates/predictor/data/README.md](crates/predictor/data/README.md).
+
+## Code signing policy
+
+Releases are not code-signed yet. Once the project is accepted by SignPath Foundation, release builds are signed as follows:
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+Signed files are built from this repository by the [release workflow](.github/workflows/release.yml) on GitHub-hosted runners, and every signing request is approved by hand.
+
+| Role | Members |
+| --- | --- |
+| Authors and reviewers | [@mursel05](https://github.com/mursel05) |
+| Approvers | [@mursel05](https://github.com/mursel05) |
+
+Changes from anyone else are reviewed before they are merged.
+
+Privacy: see the [privacy policy](PRIVACY.md).
 
 ## License
 
