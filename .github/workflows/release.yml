@@ -8,16 +8,20 @@ env:
   CARGO_TERM_COLOR: always
 
 permissions:
+  actions: read
   contents: write
 
 jobs:
   release:
     runs-on: windows-latest
+    env:
+      SIGNING_ENABLED: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Check tag matches workspace version
+        id: version
         shell: pwsh
         run: |
           $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
@@ -25,8 +29,42 @@ jobs:
           if ("v$version" -ne $env:GITHUB_REF_NAME) {
             throw "Tag $env:GITHUB_REF_NAME does not match version v$version"
           }
+          "version=$version" >> $env:GITHUB_OUTPUT
       - run: cargo test --workspace
       - run: cargo build --release -p typing-suggestions
+      - name: Upload unsigned binaries
+        id: unsigned-binaries
+        if: env.SIGNING_ENABLED == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-binaries
+          path: |
+            target/release/typing-suggestions.exe
+            target/release/tsg.exe
+      - name: Sign binaries
+        if: env.SIGNING_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: binaries
+          github-artifact-id: ${{ steps.unsigned-binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 14400
+          output-artifact-directory: signed/binaries
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+      - name: Use signed binaries
+        if: env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          foreach ($name in "typing-suggestions.exe", "tsg.exe") {
+            $signature = Get-AuthenticodeSignature "signed/binaries/$name"
+            if (-not $signature.SignerCertificate) { throw "$name came back unsigned" }
+            Copy-Item "signed/binaries/$name" "target/release/$name" -Force
+          }
       - name: Package zip
         shell: pwsh
         run: |
@@ -45,6 +83,36 @@ jobs:
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           & $iscc "/DAppVersion=$version" installer/typing-suggestions.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+      - name: Upload unsigned installer
+        id: unsigned-installer
+        if: env.SIGNING_ENABLED == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-installer
+          path: dist/typing-suggestions-${{ github.ref_name }}-setup.exe
+      - name: Sign installer
+        if: env.SIGNING_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 14400
+          output-artifact-directory: signed/installer
+          parameters: |
+            version: ${{ toJSON(steps.version.outputs.version) }}
+      - name: Use signed installer
+        if: env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $name = "typing-suggestions-$env:GITHUB_REF_NAME-setup.exe"
+          $signature = Get-AuthenticodeSignature "signed/installer/$name"
+          if (-not $signature.SignerCertificate) { throw "$name came back unsigned" }
+          Copy-Item "signed/installer/$name" "dist/$name" -Force
       - name: Package languages
         shell: pwsh
         run: |
@@ -71,9 +139,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $languages = @(Get-ChildItem dist/languages -File | ForEach-Object FullName)
+          $signingNotes = @()
+          if ($env:SIGNING_ENABLED -eq 'true') {
+            $policy = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY#code-signing-policy"
+            $signingNotes = @("--notes", "[Code signing policy]($policy): free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).")
+          }
           gh release create $env:GITHUB_REF_NAME `
             "dist/typing-suggestions-$env:GITHUB_REF_NAME-setup.exe" `
             "typing-suggestions-$env:GITHUB_REF_NAME-windows-x64.zip" `
             SHA256SUMS.txt `
             @languages `
+            @signingNotes `
             --draft --generate-notes --title $env:GITHUB_REF_NAME
