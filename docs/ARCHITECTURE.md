@@ -62,6 +62,9 @@ The hook thread runs at time-critical priority and the process opts out of Windo
 ## Privacy
 
 - Typing is suspended (nothing queued, nothing learned) when the focused control is a password field (UI Automation `IsPassword`, or a Win32 `ES_PASSWORD` edit) or the foreground process is on `blocked_apps`.
+- A focus check that fails for any reason (timeout, error, UI Automation unavailable) counts as a password field. It is retried every 0.5 s, or every 2 s after a timeout.
+- Windows reports focus changes with a delay, so keys can arrive before the check. After a caret jump, Enter or a focus event the field is unconfirmed: what is typed there stays in memory and is not learned. The refresh that follows the first typing pause checks the field, then learns the held words. If the field is off limits, or Enter or another jump comes first, the held text is dropped.
+- Exporting learned words writes plain text, so Settings warns first and the user picks the file.
 - Defaults block password managers, terminals, IDEs with their own completion, and remote-desktop clients (Tab has meaning there).
 - Words without letters are never learned. Plain words with more than two digits, and compound tokens (emails, links, versions, paths) with six or more digits in a row, are never learned.
 - `learn = false` keeps suggesting from the existing model without updating it.

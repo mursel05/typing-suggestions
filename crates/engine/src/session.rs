@@ -21,6 +21,12 @@ pub enum Input {
     Forget,
 }
 
+impl Input {
+    pub fn can_move_focus(self) -> bool {
+        matches!(self, Self::Enter | Self::Reset)
+    }
+}
+
 #[derive(Debug)]
 pub struct Session {
     predictor: Predictor,
@@ -36,6 +42,7 @@ pub struct Session {
     dirty: bool,
     seed_len: usize,
     needs_context: bool,
+    field_confirmed: bool,
 }
 
 impl Session {
@@ -54,6 +61,7 @@ impl Session {
             dirty: false,
             seed_len: 0,
             needs_context: true,
+            field_confirmed: false,
         }
     }
 
@@ -129,6 +137,29 @@ impl Session {
         self.needs_context && !self.suspended
     }
 
+    pub fn needs_field_check(&self) -> bool {
+        !self.field_confirmed && !self.suspended && self.buffer.len() > self.seed_len
+    }
+
+    pub fn confirm_field(&mut self) {
+        if self.suspended {
+            return;
+        }
+        self.field_confirmed = true;
+        let finished = without_trailing_partial(&self.buffer).len();
+        if finished > self.seed_len {
+            let text = std::mem::take(&mut self.buffer);
+            self.learn_segment(&text[..finished], self.seed_len);
+            self.seed_len = finished;
+            self.buffer = text;
+            self.refresh();
+        }
+    }
+
+    pub fn doubt_field(&mut self) {
+        self.field_confirmed = false;
+    }
+
     pub fn skip_context(&mut self) {
         self.needs_context = false;
     }
@@ -178,6 +209,7 @@ impl Session {
             self.suggestion = None;
             self.erase = 0;
             self.seed_len = 0;
+            self.field_confirmed = false;
         }
         if !suspended && self.suspended {
             self.needs_context = true;
@@ -342,9 +374,13 @@ impl Session {
         self.learn_segment(learnable, seed_len);
         self.seed_len = 0;
         self.dismissed = false;
+        self.field_confirmed = false;
     }
 
     fn learn_pending(&mut self) {
+        if !self.field_confirmed {
+            return;
+        }
         let text = std::mem::take(&mut self.buffer);
         let settled = self.seed_len.min(text.len());
         self.learn_segment(&text, settled);
@@ -354,7 +390,7 @@ impl Session {
 
     fn learn_segment(&mut self, text: &str, seed_len: usize) {
         let (context, typed) = text.split_at(typed_start(text, seed_len));
-        if !self.learning || !typed.chars().any(char::is_alphanumeric) {
+        if !self.learning || !self.field_confirmed || !typed.chars().any(char::is_alphanumeric) {
             return;
         }
         if context.is_empty() {
@@ -433,6 +469,15 @@ mod tests {
     }
 
     fn type_text(session: &mut Session, text: &str) {
+        for c in text.chars() {
+            session.handle(Input::Char(c));
+            if session.needs_field_check() {
+                session.confirm_field();
+            }
+        }
+    }
+
+    fn type_before_the_field_check(session: &mut Session, text: &str) {
         for c in text.chars() {
             session.handle(Input::Char(c));
         }
@@ -693,6 +738,127 @@ mod tests {
         assert!(session.predictor().model().id("password").is_none());
         assert!(session.predictor().model().id("secret").is_none());
         assert!(!session.take_dirty());
+    }
+
+    #[test]
+    fn a_password_typed_before_the_field_check_is_never_learned() {
+        for end in [Input::Enter, Input::Reset, Input::Char(' ')] {
+            let mut session = session_with(&[]);
+            type_text(&mut session, "username");
+            session.handle(Input::Reset);
+            type_before_the_field_check(&mut session, "correct horse!battery");
+            session.handle(end);
+            session.set_suspended(true);
+            for word in ["correct", "horse", "battery"] {
+                assert_eq!(seen(&session, word), 0, "{word} learned after {end:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_typed_before_the_focus_moved_on_is_dropped() {
+        let mut session = session_with(&[]);
+        session.handle(Input::Reset);
+        type_before_the_field_check(&mut session, "hunter secret ");
+        session.handle(Input::Reset);
+        type_text(&mut session, "public words ");
+        assert_eq!(seen(&session, "hunter"), 0);
+        assert_eq!(seen(&session, "secret"), 0);
+        assert_eq!(seen(&session, "public"), 1);
+    }
+
+    #[test]
+    fn enter_can_move_focus_so_the_next_text_waits_for_a_check() {
+        let mut session = session_with(&[]);
+        type_text(&mut session, "username");
+        session.handle(Input::Enter);
+        assert_eq!(seen(&session, "username"), 1);
+        type_before_the_field_check(&mut session, "hunter secret");
+        assert!(session.needs_field_check());
+        session.handle(Input::Enter);
+        assert_eq!(seen(&session, "hunter"), 0);
+        assert_eq!(seen(&session, "secret"), 0);
+    }
+
+    #[test]
+    fn confirming_the_field_learns_the_finished_words_once() {
+        let mut session = session_with(&[]);
+        type_before_the_field_check(&mut session, "good morning te");
+        assert_eq!(seen(&session, "good"), 0);
+        assert!(session.needs_field_check());
+        session.confirm_field();
+        assert!(!session.needs_field_check());
+        assert_eq!(seen(&session, "good"), 1);
+        assert_eq!(seen(&session, "morning"), 1);
+        assert_eq!(seen(&session, "te"), 0);
+        type_text(&mut session, "am");
+        session.handle(Input::Enter);
+        let model = session.predictor().model();
+        assert_eq!(seen(&session, "good"), 1);
+        assert_eq!(seen(&session, "morning"), 1);
+        assert_eq!(seen(&session, "team"), 1);
+        let morning = model.id("morning").unwrap();
+        let team = model.id("team").unwrap();
+        assert_eq!(model.bigram(morning).unwrap().count(team), 1);
+    }
+
+    #[test]
+    fn confirming_after_the_context_was_read_never_learns_the_document() {
+        let mut session = session_with(&[]);
+        type_before_the_field_check(&mut session, "en tea ");
+        session.seed("I like green tea ");
+        session.confirm_field();
+        assert_eq!(seen(&session, "like"), 0);
+        assert_eq!(seen(&session, "green"), 1);
+        assert_eq!(seen(&session, "tea"), 1);
+    }
+
+    #[test]
+    fn every_input_that_can_move_focus_needs_a_new_field_check() {
+        for input in [Input::Enter, Input::Reset] {
+            assert!(input.can_move_focus());
+            let mut session = session_with(&[]);
+            type_text(&mut session, "words ");
+            session.handle(input);
+            session.handle(Input::Char('a'));
+            assert!(session.needs_field_check(), "{input:?}");
+        }
+        for input in [Input::Char('a'), Input::Backspace, Input::Dismiss] {
+            assert!(!input.can_move_focus());
+        }
+    }
+
+    #[test]
+    fn a_field_is_checked_only_once_something_is_typed_in_it() {
+        let mut session = session_with(&[]);
+        assert!(!session.needs_field_check());
+        session.seed("document text ");
+        assert!(!session.needs_field_check());
+        session.handle(Input::Char('a'));
+        assert!(session.needs_field_check());
+        session.set_suspended(true);
+        assert!(!session.needs_field_check());
+    }
+
+    #[test]
+    fn words_finished_after_the_focus_moved_are_not_learned() {
+        let mut session = session_with(&[]);
+        type_text(&mut session, "public words ");
+        session.doubt_field();
+        type_before_the_field_check(&mut session, "hunter secret ");
+        session.set_suspended(true);
+        assert_eq!(seen(&session, "public"), 1);
+        assert_eq!(seen(&session, "words"), 1);
+        assert_eq!(seen(&session, "hunter"), 0);
+        assert_eq!(seen(&session, "secret"), 0);
+    }
+
+    #[test]
+    fn unchecked_text_is_dropped_when_the_buffer_overflows() {
+        let mut session = session_with(&[]);
+        type_before_the_field_check(&mut session, &"abcdefgh ".repeat(600));
+        assert!(session.buffer().len() <= MAX_BUFFER_BYTES);
+        assert_eq!(seen(&session, "abcdefgh"), 0);
     }
 
     #[test]

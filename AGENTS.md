@@ -66,7 +66,8 @@ These are product guarantees. Keep them true.
 - All network code lives in `crates/app/src/win/updater.rs`. It only sends plain `GET` requests to GitHub hosts and never references typing data.
 - Only the controller and the CLI call the updater.
 - `crates/engine/tests/privacy_guard.rs` enforces the two rules above and rejects networking crates. Do not weaken it to make a change pass.
-- Nothing is suggested or learned in detected password fields, read-only fields or `blocked_apps`. A UI Automation timeout must keep suspending input.
+- Nothing is suggested or learned in detected password fields, read-only fields or `blocked_apps`. Any failed UI Automation focus check (timeout, error, service unavailable) must keep suspending input until a retry succeeds.
+- Text typed after anything that can move focus is held and learned only after the focused field has been checked (`needs_field_check` / `confirm_field` in `crates/engine/src/session.rs`). If the check fails or focus moves first, it is dropped.
 - Words without letters are never learned. Plain words with more than 2 digits, and compound tokens (emails, links, versions, paths) with 6 or more digits in a row, are never learned (`is_learnable` in `crates/predictor/src/model.rs`).
 - Text read from the document through UI Automation is context only and is never learned.
 - The learned model is encrypted with DPAPI by default.

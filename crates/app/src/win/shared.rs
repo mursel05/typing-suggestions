@@ -72,6 +72,13 @@ impl Shared {
         (std::mem::take(&mut queue.events), queue.seq)
     }
 
+    pub fn focus_may_move(&self) -> bool {
+        self.queue()
+            .events
+            .iter()
+            .any(|input| input.can_move_focus())
+    }
+
     pub fn current_seq(&self) -> u64 {
         self.queue().seq
     }

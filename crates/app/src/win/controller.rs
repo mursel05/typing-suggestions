@@ -1,5 +1,6 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use engine::predictor::Predictor;
@@ -27,6 +28,7 @@ use super::focus::{self, Automation};
 use super::inject;
 use super::ipc::{self, Command, Request};
 use super::overlay::Overlay;
+use super::save_dialog;
 use super::settings::{self, SettingsAction, SettingsValues};
 use super::shared::{WM_APP_CARET, WM_APP_INPUT, WM_APP_TRAY, shared};
 use super::tray::{self, MenuCommand, Tray};
@@ -38,6 +40,7 @@ const WM_APP_MENU: u32 = WM_APP + 5;
 const WM_APP_SETTINGS: u32 = WM_APP + 6;
 const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 7;
 const WM_APP_UPDATE: u32 = WM_APP + 8;
+const WM_APP_EXPORT: u32 = WM_APP + 9;
 const TIMER_REFRESH: usize = 1;
 const TIMER_SAVE: usize = 2;
 const TIMER_STATS: usize = 3;
@@ -45,7 +48,8 @@ const TIMER_UPDATE: usize = 4;
 const UPDATE_FIRST_CHECK_MS: u32 = 60 * 1000;
 const UPDATE_TIMER_MS: u32 = 6 * 60 * 60 * 1000;
 const TIMER_FOCUS_RETRY: usize = 5;
-const FOCUS_RETRY_DELAY_MS: u32 = 2 * 1000;
+const SLOW_FOCUS_RETRY_DELAY_MS: u32 = 2 * 1000;
+const FOCUS_RETRY_DELAY_MS: u32 = 500;
 const STATS_INTERVAL_MS: u32 = 30 * 1000;
 const REFRESH_DELAY_MS: u32 = 30;
 const CONTEXT_CHARS: i32 = 400;
@@ -54,7 +58,8 @@ const CORRECTION_MARK: &str = "\u{2009}\u{2192} ";
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
-    static TASKBAR_CREATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+    static FOCUS_MOVED: Cell<bool> = const { Cell::new(false) };
     static DEFERRED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -71,6 +76,7 @@ struct App {
     displayed: Option<String>,
     caret_worker: CaretWorker,
     no_caret_apps: HashSet<String>,
+    unchecked_apps: HashSet<String>,
     last_app: Option<String>,
     stats: Stats,
     update_state: UpdateState,
@@ -106,15 +112,6 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
     };
     TASKBAR_CREATED.with(|id| id.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }));
 
-    let automation = match Automation::new() {
-        Ok(automation) => Some(automation),
-        Err(error) => {
-            log::warn!(
-                "UI Automation unavailable, password detection limited to Win32 edits: {error}"
-            );
-            None
-        }
-    };
     let focus_hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_FOCUS]
         .into_iter()
         .map(|event| unsafe {
@@ -146,12 +143,13 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
         paths,
         config,
         session,
-        automation,
+        automation: None,
         focus_hooks,
         pending_seq: 0,
         displayed: None,
         caret_worker: CaretWorker::spawn(hwnd)?,
         no_caret_apps: HashSet::new(),
+        unchecked_apps: HashSet::new(),
         last_app: None,
         stats,
         update_state,
@@ -248,6 +246,7 @@ unsafe extern "system" fn win_event_proc(
     _thread: u32,
     _time: u32,
 ) {
+    FOCUS_MOVED.with(|moved| moved.set(true));
     if let Some(hwnd) = shared().controller() {
         repost(hwnd, WM_APP_FOCUS);
     }
@@ -277,6 +276,10 @@ unsafe extern "system" fn controller_proc(
         }
         WM_APP_UPDATE => {
             with_app_or_defer(message, App::on_update);
+            LRESULT(0)
+        }
+        WM_APP_EXPORT => {
+            with_app_or_defer(message, App::on_export_file_chosen);
             LRESULT(0)
         }
         WM_COPYDATA => match unsafe { ipc::decode(lparam) } {
@@ -359,6 +362,9 @@ impl App {
             return;
         }
         state.mark_hidden();
+        if FOCUS_MOVED.with(Cell::get) {
+            self.session.doubt_field();
+        }
         let mut injection = None;
         for event in events {
             if let Some(accepted) = self.session.handle(event) {
@@ -410,9 +416,35 @@ impl App {
         if state.paused.load(Ordering::Relaxed) || self.session.is_suspended() {
             return;
         }
+        if FOCUS_MOVED.with(Cell::get) {
+            return;
+        }
+        let field_check_due = self.session.needs_field_check();
+        if field_check_due
+            && diagnostics::timed("field check", || {
+                self.focus_is_off_limits(unsafe { GetForegroundWindow() })
+            })
+        {
+            self.set_suspended(true);
+            unsafe {
+                SetTimer(
+                    Some(self.hwnd),
+                    TIMER_FOCUS_RETRY,
+                    FOCUS_RETRY_DELAY_MS,
+                    None,
+                )
+            };
+            return;
+        }
+        if field_check_due && state.focus_may_move() {
+            return;
+        }
         let mut context_caret = None;
         if self.session.needs_context() {
             context_caret = diagnostics::timed("text context read", || self.seed_context());
+        }
+        if field_check_due {
+            self.session.confirm_field();
         }
         let Some(text) = self.display_text() else {
             diagnostics::record_outcome(diagnostics::Outcome::NoPrediction);
@@ -512,7 +544,14 @@ impl App {
         self.displayed = None;
     }
 
+    fn set_suspended(&mut self, suspended: bool) {
+        self.session.set_suspended(suspended);
+        shared().suspended.store(suspended, Ordering::Relaxed);
+        self.hide();
+    }
+
     fn on_focus_changed(&mut self) {
+        FOCUS_MOVED.with(|moved| moved.set(false));
         let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FOCUS_RETRY) };
         let foreground = unsafe { GetForegroundWindow() };
         let process = focus::process_path(foreground);
@@ -528,46 +567,48 @@ impl App {
                 .as_deref()
                 .is_some_and(|path| self.config.is_blocked(path));
         let sensitive = blocked || self.focus_is_off_limits(foreground);
-        if sensitive {
-            self.session.set_suspended(true);
-        } else {
-            self.session.set_suspended(false);
-            self.session.handle(Input::Reset);
-        }
-        shared().suspended.store(sensitive, Ordering::Relaxed);
-        self.hide();
+        self.set_suspended(sensitive);
+        self.session.handle(Input::Reset);
         log::debug!(
             "focus changed: process={} suspended={sensitive}",
             process.as_deref().unwrap_or("?")
         );
     }
 
-    fn focus_is_off_limits(&self, foreground: HWND) -> bool {
+    fn focus_is_off_limits(&mut self, foreground: HWND) -> bool {
         let win32 = caret::focus_info(foreground)
             .is_some_and(|info| focus::is_win32_password_edit(info.focus));
         if win32 {
             return true;
         }
-        let Some(automation) = &self.automation else {
-            return false;
-        };
-        match automation.focused_is_off_limits() {
+        match self.query_focus() {
             Ok(off_limits) => off_limits,
-            Err(error) if focus::timed_out(&error) => {
-                unsafe {
-                    SetTimer(
-                        Some(self.hwnd),
-                        TIMER_FOCUS_RETRY,
-                        FOCUS_RETRY_DELAY_MS,
-                        None,
-                    )
+            Err(error) => {
+                self.report_unchecked(foreground, &error);
+                let delay = if focus::timed_out(&error) {
+                    SLOW_FOCUS_RETRY_DELAY_MS
+                } else {
+                    FOCUS_RETRY_DELAY_MS
                 };
+                unsafe { SetTimer(Some(self.hwnd), TIMER_FOCUS_RETRY, delay, None) };
                 true
             }
-            Err(error) => {
-                log::debug!("UI Automation focus query failed: {error}");
-                false
-            }
+        }
+    }
+
+    fn query_focus(&mut self) -> windows::core::Result<bool> {
+        let automation = match self.automation.take() {
+            Some(automation) => automation,
+            None => Automation::new()?,
+        };
+        self.automation.insert(automation).focused_is_off_limits()
+    }
+
+    fn report_unchecked(&mut self, foreground: HWND, error: &windows::core::Error) {
+        let app = focus::process_path(foreground).unwrap_or_else(|| "?".to_owned());
+        if !self.unchecked_apps.contains(&app) {
+            log::warn!("paused in {app} until its focused field can be checked: {error}");
+            self.unchecked_apps.insert(app);
         }
     }
 
@@ -616,7 +657,9 @@ impl App {
                 SettingsAction::CheckForUpdates => {
                     self.start_update_job(Job::Check { manual: true });
                 }
-                SettingsAction::ExportWords => self.export_words(),
+                SettingsAction::ExportWords(window) => {
+                    save_dialog::ask_for_text_file(window, self.hwnd, WM_APP_EXPORT);
+                }
                 SettingsAction::ResetModel => {
                     self.reset_model();
                     settings::update_stats(&self.stats_text());
@@ -743,12 +786,13 @@ impl App {
         self.persist();
     }
 
-    fn export_words(&self) {
-        let stamp = unix_seconds();
-        let Some(folder) = self.paths.model.parent() else {
-            return;
-        };
-        let path = folder.join(format!("learned-words-{stamp}.txt"));
+    fn on_export_file_chosen(&mut self) {
+        if let Some(path) = save_dialog::take_chosen() {
+            self.export_words(&path);
+        }
+    }
+
+    fn export_words(&self, path: &Path) {
         let text: String = self
             .session
             .predictor()
@@ -757,7 +801,7 @@ impl App {
             .into_iter()
             .map(|(word, count)| format!("{word}\t{count}\n"))
             .collect();
-        match std::fs::write(&path, text) {
+        match std::fs::write(path, text) {
             Ok(()) => {
                 log::info!("exported learned words to {}", path.display());
                 let arguments = HSTRING::from(format!("/select,\"{}\"", path.display()));
@@ -772,7 +816,10 @@ impl App {
                     );
                 }
             }
-            Err(error) => log::error!("failed to export learned words: {error}"),
+            Err(error) => {
+                log::error!("failed to export learned words: {error}");
+                self.notify("Words not exported", &error.to_string());
+            }
         }
     }
 

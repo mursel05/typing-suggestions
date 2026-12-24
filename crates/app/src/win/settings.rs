@@ -11,10 +11,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
     BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GetDlgItem,
-    HMENU, IDYES, IsWindow, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW, PostMessageW,
-    RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSW,
-    WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    HMENU, IDOK, IDYES, IsWindow, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MB_YESNO,
+    MessageBoxW, PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
+    SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY,
+    WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -44,7 +45,7 @@ pub struct SettingsValues {
 pub enum SettingsAction {
     Save(SettingsValues),
     CheckForUpdates,
-    ExportWords,
+    ExportWords(HWND),
     ResetModel,
     ReloadConfig,
     EditConfigFile,
@@ -292,7 +293,7 @@ pub fn open(
         ),
         (
             Control::ExportWords,
-            w!("Export learned words"),
+            w!("Export learned words..."),
             BS_PUSHBUTTON,
             left,
             tool_row(1),
@@ -442,6 +443,20 @@ fn confirm_reset(window: HWND) -> bool {
     answer == IDYES
 }
 
+fn confirm_export(window: HWND) -> bool {
+    let answer = unsafe {
+        MessageBoxW(
+            Some(window),
+            w!(
+                "The exported file is plain text, not encrypted. Anyone who can open it can read the words, emails and links you have typed. Choose where to save it, and delete it when you no longer need it."
+            ),
+            w!("Typing Suggestions"),
+            MB_OKCANCEL | MB_ICONWARNING,
+        )
+    };
+    answer == IDOK
+}
+
 fn notify(action: SettingsAction) {
     PENDING.with(|pending| pending.borrow_mut().push(action));
     if let Some((controller, message)) = NOTIFY.with(Cell::get) {
@@ -466,7 +481,11 @@ unsafe extern "system" fn settings_proc(
                 id if id == Control::EditConfig as i32 => notify(SettingsAction::EditConfigFile),
                 id if id == Control::ReloadConfig as i32 => notify(SettingsAction::ReloadConfig),
                 id if id == Control::CheckNow as i32 => notify(SettingsAction::CheckForUpdates),
-                id if id == Control::ExportWords as i32 => notify(SettingsAction::ExportWords),
+                id if id == Control::ExportWords as i32 => {
+                    if confirm_export(window) {
+                        notify(SettingsAction::ExportWords(window));
+                    }
+                }
                 id if id == Control::ResetModel as i32 => {
                     if confirm_reset(window) {
                         notify(SettingsAction::ResetModel);
