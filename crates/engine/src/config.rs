@@ -92,6 +92,16 @@ impl OverlayConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toggle {
+    Enabled,
+    Learn,
+    BaseDictionary,
+    TypoCorrection,
+    EncryptModel,
+    CheckForUpdates,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -163,6 +173,47 @@ impl Config {
         Ok(())
     }
 
+    pub fn is_on(&self, toggle: Toggle) -> bool {
+        match toggle {
+            Toggle::Enabled => self.enabled,
+            Toggle::Learn => self.learn,
+            Toggle::BaseDictionary => self.base_dictionary,
+            Toggle::TypoCorrection => self.typo_correction,
+            Toggle::EncryptModel => self.encrypt_model,
+            Toggle::CheckForUpdates => self.check_for_updates,
+        }
+    }
+
+    pub fn set(&mut self, toggle: Toggle, on: bool) {
+        match toggle {
+            Toggle::Enabled => self.enabled = on,
+            Toggle::Learn => self.learn = on,
+            Toggle::BaseDictionary => {
+                self.base_dictionary = on;
+                if on && self.languages.is_empty() {
+                    self.languages.push(Language::ENGLISH);
+                }
+            }
+            Toggle::TypoCorrection => self.typo_correction = on,
+            Toggle::EncryptModel => self.encrypt_model = on,
+            Toggle::CheckForUpdates => self.check_for_updates = on,
+        }
+    }
+
+    pub fn set_language(&mut self, language: Language, on: bool) {
+        if on {
+            if !self.languages.contains(&language) {
+                self.languages.push(language);
+                self.languages
+                    .sort_by_key(|&selected| Language::all().position(|known| known == selected));
+            }
+        } else if self.languages == [language] {
+            self.base_dictionary = false;
+        } else {
+            self.languages.retain(|&selected| selected != language);
+        }
+    }
+
     pub fn is_blocked(&self, executable: &str) -> bool {
         let name = app_name(executable);
         self.blocked_apps
@@ -230,6 +281,32 @@ pub fn app_name(executable: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_off_the_last_language_turns_the_dictionaries_off_and_keeps_it() {
+        let mut config = Config::default();
+        config.set_language(Language::ENGLISH, false);
+        assert!(!config.base_dictionary);
+        assert_eq!(config.languages, vec![Language::ENGLISH]);
+        config.set(Toggle::BaseDictionary, true);
+        assert!(config.is_on(Toggle::BaseDictionary));
+    }
+
+    #[test]
+    fn languages_stay_unique_and_in_catalog_order() {
+        let all: Vec<Language> = Language::all().collect();
+        let mut config = Config {
+            languages: Vec::new(),
+            ..Config::default()
+        };
+        for &language in all.iter().rev() {
+            config.set_language(language, true);
+            config.set_language(language, true);
+        }
+        assert_eq!(config.languages, all);
+        config.set_language(Language::ENGLISH, false);
+        assert_eq!(config.languages, all[1..]);
+    }
 
     #[test]
     fn allow_suggesting_removes_blocked_words_of_an_added_phrase() {
