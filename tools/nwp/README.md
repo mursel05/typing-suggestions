@@ -18,8 +18,8 @@ Azerbaijani words take long chains of endings, so a 20,000-word vocabulary misse
 
 ```powershell
 python tools/nwp/wiki_text.py azwiki-latest-pages-articles.xml.bz2 --out azwiki.txt
-python tools/nwp/train_subword.py azwiki.txt --out crates/predictor/data/az/nwp.bin --max-sentences 3000000 --checkpoint run.pt
-python tools/nwp/compare.py old.bin crates/predictor/data/az/nwp.bin --text held_out.txt
+python tools/nwp/train_subword.py azwiki.txt --out az_nwp.bin --max-sentences 3000000 --checkpoint run.pt
+python tools/nwp/compare.py crates/predictor/data/az/nwp.bin az_nwp.bin --text held_out.txt
 ```
 
 - `segment.py` learns the stem and suffix lists from word counts. Each word is one stem plus at most one (possibly compound) suffix, so the LSTM still takes one step per word. Frequent whole words stay whole.
@@ -28,7 +28,7 @@ python tools/nwp/compare.py old.bin crates/predictor/data/az/nwp.bin --text held
 
 ## Choosing the hidden size on a GPU
 
-`run_size_compare.ps1` trains the Azerbaijani model at hidden size 128 and 256 on an NVIDIA GPU and compares them:
+`run_size_compare.ps1` trains the Azerbaijani model at hidden size 128 and 256 on an NVIDIA GPU and compares them. The shipped `az/nwp.bin` is its 256 model:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\nwp\run_size_compare.ps1 -CheckOnly
