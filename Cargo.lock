@@ -97,7 +97,7 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "engine"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "dirs",
  "predictor",
@@ -208,7 +208,7 @@ checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
 
 [[package]]
 name = "predictor"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bzip2",
  "postcard",
@@ -440,7 +440,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "typing-suggestions"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "embed-resource",
