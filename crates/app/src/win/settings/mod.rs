@@ -17,7 +17,7 @@ use windows::Win32::UI::Controls::{
     DRAWITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW,
 };
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON,
     BS_PUSHBUTTON, BS_PUSHLIKE, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
@@ -199,6 +199,7 @@ pub fn open(
         let _ = ShowWindow(window, SW_SHOW);
         let _ = SetForegroundWindow(window);
     }
+    focus_current_page(window);
     Ok(())
 }
 
@@ -291,6 +292,17 @@ fn create() -> anyhow::Result<HWND> {
         )
     };
     Ok(window)
+}
+
+fn focus_current_page(window: HWND) {
+    let page = PAGE.with(Cell::get);
+    let nav = layout::items()
+        .into_iter()
+        .find(|item| item.role == Role::Nav(page))
+        .and_then(|item| control(window, item.id));
+    if let Some(nav) = nav {
+        let _ = unsafe { SetFocus(Some(nav)) };
+    }
 }
 
 fn window_style() -> WINDOW_STYLE {
