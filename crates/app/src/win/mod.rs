@@ -212,8 +212,10 @@ fn run(paths: AppPaths, launch: Launch) -> anyhow::Result<()> {
     let mut message = MSG::default();
     unsafe {
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&message);
-            DispatchMessageW(&message);
+            if !settings::handle_dialog_message(&message) {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
         }
     }
 

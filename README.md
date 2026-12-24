@@ -23,7 +23,7 @@ cargo build --release
 .\target\release\typing-suggestions.exe
 ```
 
-Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, open Settings or exit. Settings holds the switches and usage stats, starting with Windows, checking for updates, exporting or resetting what it has learned, and reloading or editing the config file.
+Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, open Settings or exit. Settings has four pages: **General** (suggestions, starting with Windows, automatic updates, typo corrections), **Languages**, **Privacy** (learning, encryption, exporting or resetting what it has learned) and **Statistics** (usage, checking for updates, editing or reloading the config file). Changes apply immediately, and the window follows the Windows light or dark theme.
 
 **Export learned words** writes a plain text file (`word<TAB>count`) that anyone who can open it can read, unlike the encrypted model. The app warns about this and asks where to save it. Versions up to 0.4.0 saved exports as `learned-words-*.txt` in `%LOCALAPPDATA%\typing-suggestions`; delete those if you no longer need them.
 
@@ -33,7 +33,7 @@ To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matc
 
 ## Teach it your vocabulary
 
-Common English words complete out of the box from a built-in 30k-word dictionary and a small neural next-word model (like a phone keyboard's) that ranks words by the whole sentence so far. Other languages (currently Azerbaijani) are optional downloads: tick one in Settings and press **Save**. With several languages on, the language of the words you just typed decides which list weighs more. When the next words are very likely ("My na" → `me is`, "looking forw" → `ard to`), the ghost text continues into a short phrase. Your own words and phrases are learned as you type and take priority.
+Common English words complete out of the box from a built-in 30k-word dictionary and a small neural next-word model (like a phone keyboard's) that ranks words by the whole sentence so far. Other languages (currently Azerbaijani) are optional downloads: turn one on under **Languages** in Settings. With several languages on, the language of the words you just typed decides which list weighs more. When the next words are very likely ("My na" → `me is`, "looking forw" → `ard to`), the ghost text continues into a short phrase. Your own words and phrases are learned as you type and take priority.
 
 Emails, links, @handles, file paths and versions are learned as one word, so after you type `you@example.com` twice it is suggested after a few letters like any other word, and Tab inserts all of it. Long digit runs (6 or more digits, such as card numbers, IBANs, phone numbers and one-time codes) are never learned.
 

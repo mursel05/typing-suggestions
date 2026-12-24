@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use engine::predictor::Predictor;
 use engine::update::{UpdateState, Version};
-use engine::{AppPaths, Config, Input, Language, Session, Stats, app_name, packs};
+use engine::{AppPaths, Config, Input, Language, Session, Stats, Toggle, app_name, packs};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -29,7 +29,7 @@ use super::inject;
 use super::ipc::{self, Command, Request};
 use super::overlay::Overlay;
 use super::save_dialog;
-use super::settings::{self, SettingsAction, SettingsValues};
+use super::settings::{self, SettingsAction, SettingsStats, SettingsValues, Switch};
 use super::shared::{WM_APP_CARET, WM_APP_INPUT, WM_APP_TRAY, shared};
 use super::tray::{self, MenuCommand, Tray};
 use super::updater::{self, Folders, Job, Outcome};
@@ -301,7 +301,7 @@ unsafe extern "system" fn controller_proc(
                 TIMER_FOCUS_RETRY => repost(hwnd, WM_APP_FOCUS),
                 TIMER_STATS => {
                     diagnostics::log_hook_report();
-                    with_app(|app| settings::update_stats(&app.stats_text()));
+                    with_app(|app| settings::update_stats(&app.settings_stats()));
                 }
                 TIMER_UPDATE => {
                     with_app(App::on_update_timer);
@@ -625,18 +625,17 @@ impl App {
         }
     }
 
-    fn stats_text(&self) -> String {
-        let rate = self
-            .stats
-            .acceptance_rate()
-            .map_or_else(String::new, |rate| format!(" ({:.0}%)", rate * 100.0));
-        format!(
-            "Suggestions shown: {}\r\nAccepted with Tab: {}{rate}\r\nCharacters saved: {}\r\nWords learned: {}",
-            self.stats.shown,
-            self.stats.accepted,
-            self.stats.characters_saved,
-            self.session.predictor().model().words_by_count().len(),
-        )
+    fn settings_stats(&self) -> SettingsStats {
+        SettingsStats {
+            shown: self.stats.shown,
+            accepted: self.stats.accepted,
+            acceptance_percent: self
+                .stats
+                .acceptance_rate()
+                .map(|rate| (rate * 100.0).round() as u32),
+            characters_saved: self.stats.characters_saved,
+            words_learned: self.session.predictor().model().words_by_count().len(),
+        }
     }
 
     fn open_settings(&mut self) {
@@ -644,7 +643,7 @@ impl App {
             self.hwnd,
             WM_APP_SETTINGS,
             self.settings_values(),
-            &self.stats_text(),
+            &self.settings_stats(),
         ) {
             log::error!("failed to open settings: {error}");
         }
@@ -653,7 +652,7 @@ impl App {
     fn on_settings(&mut self) {
         for action in settings::take_actions() {
             match action {
-                SettingsAction::Save(values) => self.apply_settings(values),
+                SettingsAction::Set(switch, on) => self.change_setting(switch, on),
                 SettingsAction::CheckForUpdates => {
                     self.start_update_job(Job::Check { manual: true });
                 }
@@ -662,7 +661,7 @@ impl App {
                 }
                 SettingsAction::ResetModel => {
                     self.reset_model();
-                    settings::update_stats(&self.stats_text());
+                    settings::update_stats(&self.settings_stats());
                 }
                 SettingsAction::ReloadConfig => self.reload_config(),
                 SettingsAction::EditConfigFile => self.edit_config_file(),
@@ -670,42 +669,42 @@ impl App {
         }
     }
 
-    fn apply_settings(&mut self, values: SettingsValues) {
-        let languages = values.languages;
-        self.config.enabled = values.enabled;
-        self.config.learn = values.learn;
-        self.config.base_dictionary = values.base_dictionary && !languages.is_empty();
-        if !languages.is_empty() {
-            self.config.languages = languages;
+    fn change_setting(&mut self, switch: Switch, on: bool) {
+        let encrypted = self.config.encrypt_model;
+        match switch {
+            Switch::Config(toggle) => self.config.set(toggle, on),
+            Switch::Language(language) => self.config.set_language(language, on),
+            Switch::Autostart => {
+                if let Err(error) = autostart::set_enabled(on) {
+                    log::error!("failed to change start with Windows: {error}");
+                }
+            }
         }
-        self.config.typo_correction = values.typo_correction;
-        let encryption_changed = self.config.encrypt_model != values.encrypt_model;
-        self.config.encrypt_model = values.encrypt_model;
-        self.config.check_for_updates = values.check_for_updates;
         self.available_update = self
             .config
             .check_for_updates
             .then(|| self.update_state.newer_than_current())
             .flatten();
-        if let Err(error) = self.config.save(&self.paths.config) {
-            log::error!("failed to save settings: {error}");
-        }
-        if values.autostart != autostart::is_enabled()
-            && let Err(error) = autostart::set_enabled(values.autostart)
-        {
-            log::error!("failed to change start with Windows: {error}");
-        }
+        self.save_config();
         self.session.set_learning(self.config.learn);
-        for (language, error) in
-            packs::load_configured(&self.paths.languages, &self.config.languages)
-        {
-            log::warn!("could not load the {language:?} language files: {error}");
+        let languages_changed = matches!(
+            switch,
+            Switch::Language(_) | Switch::Config(Toggle::BaseDictionary | Toggle::CheckForUpdates)
+        );
+        if languages_changed {
+            for (language, error) in
+                packs::load_configured(&self.paths.languages, &self.config.languages)
+            {
+                log::warn!("could not load the {language:?} language files: {error}");
+            }
         }
         self.session
             .set_predictor_config(self.config.predictor_config());
-        self.reported_languages.clear();
-        self.queue_languages();
-        if encryption_changed
+        if languages_changed {
+            self.reported_languages.clear();
+            self.queue_languages();
+        }
+        if encrypted != self.config.encrypt_model
             && let Err(error) = self
                 .session
                 .predictor()
@@ -714,7 +713,7 @@ impl App {
             log::error!("failed to rewrite model: {error}");
         }
         self.on_focus_changed();
-        settings::update_stats(&self.stats_text());
+        settings::refresh(&self.settings_values(), &self.settings_stats());
         log::info!("settings saved from the settings window");
     }
 
@@ -925,14 +924,7 @@ impl App {
                 if self.config.check_for_updates {
                     self.queue_languages();
                 }
-                if let Err(error) = settings::open(
-                    self.hwnd,
-                    WM_APP_SETTINGS,
-                    self.settings_values(),
-                    &self.stats_text(),
-                ) {
-                    log::error!("failed to refresh settings: {error}");
-                }
+                settings::refresh(&self.settings_values(), &self.settings_stats());
                 log::info!("settings reloaded");
             }
             Err(error) => {
@@ -987,7 +979,7 @@ impl App {
                 self.notify(
                     "Language not downloaded",
                     &format!(
-                        "{} is turned on but not downloaded. Open Settings and choose Save to download it.",
+                        "{} is turned on but not downloaded. Open Settings, then turn it off and on to download it.",
                         language.name()
                     ),
                 );
