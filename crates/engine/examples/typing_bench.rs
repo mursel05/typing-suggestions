@@ -49,6 +49,9 @@ fn live_mib() -> f64 {
 
 fn type_key(session: &mut Session, input: Input) {
     black_box(session.handle(input));
+    if session.needs_field_check() {
+        session.confirm_field();
+    }
     black_box(session.can_offer_on_request());
 }
 

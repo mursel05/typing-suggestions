@@ -11,6 +11,7 @@ mod inject;
 mod ipc;
 mod keyboard;
 mod overlay;
+mod save_dialog;
 mod settings;
 mod shared;
 mod tray;
