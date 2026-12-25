@@ -28,7 +28,7 @@ python tools/nwp/compare.py crates/predictor/data/az/nwp.bin az_nwp.bin --text h
 
 ## Choosing the hidden size on a GPU
 
-`run_size_compare.ps1` trains a language's next-word model at hidden size 128 and 256 on an NVIDIA GPU and compares them with the shipped model. The shipped `az/nwp.bin` is its Azerbaijani 256 model:
+`run_size_compare.ps1` trains a language's next-word model at hidden size 128 and 256 on an NVIDIA GPU and compares them with the shipped model. The shipped `az/nwp.bin` is its Azerbaijani 256 model (2 epochs) and the shipped `en_nwp.bin` its English 256 model (`-Epochs 4`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\nwp\run_size_compare.ps1 -CheckOnly
