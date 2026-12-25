@@ -4,10 +4,12 @@ import math
 import random
 import re
 import struct
+import sys
 import time
 from collections import Counter
 from pathlib import Path
 
+import numpy as np
 import torch
 from torch import nn
 
@@ -197,12 +199,14 @@ def main():
     if args.threads:
         torch.set_num_threads(args.threads)
 
-    corpus = sample(sentences(args.corpus, args.column, args.language), args.max_sentences)
+    stream = (list(map(sys.intern, words)) for words in sentences(args.corpus, args.column, args.language))
+    corpus = sample(stream, args.max_sentences)
     random.shuffle(corpus)
     counts = Counter(word for sentence in corpus for word in sentence)
     vocab = build_vocab(args.dictionary, counts, args.vocab)
     index = {word: i for i, word in enumerate(vocab)}
-    encoded = [[1] + [index.get(word, 0) for word in sentence] for sentence in corpus]
+    encoded = [np.array([1] + [index.get(word, 0) for word in sentence], dtype=np.int32) for sentence in corpus]
+    del corpus
     held_out = max(1000, len(encoded) // 100)
     valid, train = encoded[:held_out], encoded[held_out:]
     tokens = sum(len(s) - 1 for s in train)

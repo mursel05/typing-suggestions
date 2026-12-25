@@ -6,7 +6,7 @@ The source code of Typing Suggestions is licensed under the MIT License (see [LI
 | --- | --- | --- |
 | `en_30k.txt` | [hermitdave/FrequencyWords](https://github.com/hermitdave/FrequencyWords), English list from the OpenSubtitles 2018 corpus (modified: top 30,000 words, filtered) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The derived file is also CC BY-SA 4.0. |
 | `en_bigrams.txt` | Word pairs counted from the English sentences of [Tatoeba](https://tatoeba.org) | [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/) |
-| `en_nwp.bin` | Next-word model trained on the English sentences of Tatoeba | CC BY 2.0 FR (derived from Tatoeba) |
+| `en_nwp.bin` | Next-word model trained on [FineWeb](https://huggingface.co/datasets/HuggingFaceFW/fineweb) (`sample-10BT`) and the English sentences of Tatoeba | [ODC-By 1.0](https://opendatacommons.org/licenses/by/1-0/) (FineWeb), CC BY 2.0 FR (Tatoeba) |
 | `az/words.txt` | [LocalDoc/azerbaijani_words_frequency](https://huggingface.co/datasets/LocalDoc/azerbaijani_words_frequency) (modified: top 30,000 Azerbaijani Latin words, filtered) | MIT License, copyright LocalDoc |
 | `az/nwp.bin` | Next-word model trained on [FineWeb-2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2) (`azj_Latn`), [Azerbaijani Wikipedia](https://az.wikipedia.org) and the Azerbaijani sentences of Tatoeba | [ODC-By 1.0](https://opendatacommons.org/licenses/by/1-0/) (FineWeb-2), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) (Wikipedia text), CC BY 2.0 FR (Tatoeba) |
 

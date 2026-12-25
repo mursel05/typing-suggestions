@@ -1,9 +1,8 @@
 param(
+    [string]$Language = "az",
     [string]$Work = "$env:USERPROFILE\tsg-train",
     [int[]]$Hidden = @(128, 256),
     [int]$Epochs = 2,
-    [int]$FinewebSentences = 2500000,
-    [double]$FoldFraction = 0.2,
     [int]$EvalLimit = 10000,
     [switch]$CheckOnly
 )
@@ -15,6 +14,13 @@ $Data = "$Work\data"
 $Runs = "$Work\runs"
 New-Item -ItemType Directory -Force $Work, $Data, $Runs | Out-Null
 $Log = "$Runs\progress.log"
+$RecipePath = "$Tools\recipes\$Language.psd1"
+if (-not (Test-Path $RecipePath)) { Write-Error "No training recipe $RecipePath"; exit 1 }
+$Recipe = Import-PowerShellDataFile $RecipePath
+
+function Expand([string]$Text) {
+    $Text.Replace("{data}", $Data).Replace("{tools}", $Tools).Replace("{repo}", $Repo)
+}
 
 function Step([string]$Text) {
     $line = "$(Get-Date -Format s) $Text"
@@ -30,7 +36,7 @@ function Fail([string]$Text) {
 function Download([string]$Url, [string]$Path) {
     if (Test-Path $Path) { return }
     Step "downloading $Url"
-    & curl.exe -L --fail --retry 5 --retry-delay 15 -C - -o "$Path.part" $Url
+    & curl.exe -L --fail --retry 10 --retry-delay 15 --retry-all-errors -C - -o "$Path.part" $Url
     if ($LASTEXITCODE -ne 0) { Fail "download of $Url (rerun the script to resume)" }
     Move-Item -Force "$Path.part" $Path
 }
@@ -115,49 +121,43 @@ if ($CheckOnly) {
     exit 0
 }
 
-$fineweb = "$Data\fineweb2_azj_Latn_000.parquet"
-$wikiDump = "$Data\azwiki-latest-pages-articles.xml.bz2"
-$wikiText = "$Data\azwiki.txt"
-$tatoeba = "$Data\aze_sentences.tsv.bz2"
-Download "https://huggingface.co/datasets/HuggingFaceFW/fineweb-2/resolve/main/data/azj_Latn/train/000_00000.parquet" $fineweb
-Download "https://dumps.wikimedia.org/azwiki/latest/azwiki-latest-pages-articles.xml.bz2" $wikiDump
-Download "https://downloads.tatoeba.org/exports/per_language/aze/aze_sentences.tsv.bz2" $tatoeba
-if (-not (Test-Path $wikiText)) {
-    Run-Logged "wiki_text" @("$Tools\wiki_text.py", $wikiDump, "--out", "$wikiText.tmp")
-    Move-Item -Force "$wikiText.tmp" $wikiText
+foreach ($item in $Recipe.Downloads) {
+    $path = "$Data\$($item.File)"
+    Download $item.Url $path
+    if ($item.WikiText) {
+        $wikiText = "$Data\$($item.WikiText)"
+        if (-not (Test-Path $wikiText)) {
+            Run-Logged "wiki_text_$Language" @("$Tools\wiki_text.py", $path, "--out", "$wikiText.tmp")
+            Move-Item -Force "$wikiText.tmp" $wikiText
+        }
+    }
 }
 
-$corpus = "$Data\corpus"
+$corpus = "$Data\corpus-$Language"
 if (-not (Test-Path "$corpus\eval.txt")) {
-    Run-Logged "prepare_corpus" @(
-        "$Tools\prepare_corpus.py", "--out-dir", $corpus,
-        "--parquet", $fineweb, "--parquet-sentences", "$FinewebSentences",
-        "--text", $wikiText,
-        "--tsv", $tatoeba, "--tsv-language", "aze",
-        "--folding", "$Tools\data\az_folding.tsv", "--fold-fraction", "$FoldFraction"
-    )
+    Run-Logged "prepare_corpus_$Language" (@("$Tools\prepare_corpus.py", "--out-dir", $corpus) + @($Recipe.Corpus | ForEach-Object { Expand $_ }))
 }
 
 $models = @()
 foreach ($size in $Hidden) {
-    $model = "$Runs\az_nwp_h$size.bin"
+    $model = "$Runs\${Language}_nwp_h$size.bin"
     $models += $model
     if (Test-Path "$model.done") { continue }
-    Run-Logged "train_h$size" @(
-        "$Tools\train_subword.py", "$corpus\train.txt", "--out", $model,
+    Run-Logged "train_${Language}_h$size" (@(
+        "$Tools\$($Recipe.Trainer)", "$corpus\train.txt", "--out", $model,
         "--hidden", "$size", "--epochs", "$Epochs", "--device", "cuda",
-        "--checkpoint", "$Runs\az_nwp_h$size.pt"
-    )
+        "--checkpoint", "$Runs\${Language}_nwp_h$size.pt"
+    ) + @($Recipe.TrainArguments | ForEach-Object { Expand $_ }))
     New-Item -ItemType File -Force "$model.done" | Out-Null
 }
 
-$shipped = "$Repo\crates\predictor\data\az\nwp.bin"
-$report = "$Runs\results.txt"
-"Azerbaijani next-word model size comparison, $(Get-Date -Format s)`nGPU: $gpu`n" | Set-Content $report
-foreach ($eval in @("eval", "eval_folded")) {
-    Step "comparing models on $eval.txt"
-    "== $eval.txt (first $EvalLimit sentences) ==" | Add-Content $report
-    & $Python -u "$Tools\compare.py" $shipped @models --text "$corpus\$eval.txt" --limit $EvalLimit --threads 4 | Tee-Object -Variable lines
+$shipped = "$Repo\$($Recipe.Shipped)"
+$report = "$Runs\results-$Language.txt"
+"$($Recipe.Name) next-word model size comparison, $(Get-Date -Format s)`nGPU: $gpu`n" | Set-Content $report
+foreach ($eval in Get-ChildItem "$corpus\eval*.txt" | Sort-Object Name) {
+    Step "comparing models on $($eval.Name)"
+    "== $($eval.Name) (first $EvalLimit sentences) ==" | Add-Content $report
+    & $Python -u "$Tools\compare.py" $shipped @models --text $eval.FullName --limit $EvalLimit --threads 4 | Tee-Object -Variable lines
     $lines | Add-Content $report
 }
 

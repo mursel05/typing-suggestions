@@ -47,6 +47,11 @@ def parquet_sentences(paths: list[Path], column: str, keep: float, rng: random.R
                     yield from tokenized([part])
 
 
+def write_lines(path: Path, items: list[str]):
+    with open(path, "w", encoding="utf-8", newline="\n") as out:
+        out.writelines(line + "\n" for line in items)
+
+
 def lines(stream):
     for words in stream:
         yield " ".join(words)
@@ -104,11 +109,11 @@ def main():
                 seen.add(key)
                 if key % 1000 < args.eval_per_mille:
                     if len(evaluation) < args.eval_sentences:
-                        evaluation.append(line)
+                        evaluation.append((name, line))
                     else:
                         slot = random.randint(0, eval_seen)
                         if slot < args.eval_sentences:
-                            evaluation[slot] = line
+                            evaluation[slot] = (name, line)
                     eval_seen += 1
                     continue
                 train.write(line + "\n")
@@ -123,11 +128,13 @@ def main():
     partial.replace(args.out_dir / "train.txt")
     del seen
 
-    with open(args.out_dir / "eval.txt", "w", encoding="utf-8", newline="\n") as out:
-        out.writelines(line + "\n" for line in evaluation)
+    write_lines(args.out_dir / "eval.txt", [line for _, line in evaluation])
     if folding:
-        with open(args.out_dir / "eval_folded.txt", "w", encoding="utf-8", newline="\n") as out:
-            out.writelines(fold(line, folding) + "\n" for line in evaluation)
+        write_lines(args.out_dir / "eval_folded.txt", [fold(line, folding) for _, line in evaluation])
+    if len(sources) > 1:
+        for name, _ in sources:
+            source_lines = [line for source, line in evaluation if source == name]
+            write_lines(args.out_dir / f"eval_{name.split('.')[0]}.txt", source_lines)
     print(
         f"train {kept} sentences + {folded} folded copies, eval {len(evaluation)} of {eval_seen} held out",
         flush=True,

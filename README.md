@@ -120,4 +120,4 @@ Privacy: see the [privacy policy](PRIVACY.md).
 
 ## License
 
-The code is released under the [MIT License](LICENSE). The bundled word lists and next-word models come from third-party sources under their own licenses (CC BY-SA 4.0, CC BY 2.0 FR and MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The code is released under the [MIT License](LICENSE). The bundled word lists and next-word models come from third-party sources under their own licenses (CC BY-SA 4.0, CC BY 2.0 FR, ODC-By 1.0 and MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

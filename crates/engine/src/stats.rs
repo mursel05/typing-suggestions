@@ -48,7 +48,7 @@ impl Stats {
     }
 
     pub fn acceptance_rate(&self) -> Option<f64> {
-        (self.shown > 0).then(|| self.accepted as f64 / self.shown as f64)
+        (self.shown > 0).then_some(self.accepted as f64 / self.shown as f64)
     }
 }
 

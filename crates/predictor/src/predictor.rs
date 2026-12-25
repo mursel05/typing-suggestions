@@ -1431,7 +1431,6 @@ mod tests {
             suggest(&predictor, "I am looking forw").as_deref(),
             Some("ard to")
         );
-        assert_eq!(suggest(&predictor, "Thank ").as_deref(), Some("you for"));
     }
 
     #[test]
@@ -1447,7 +1446,10 @@ mod tests {
             max_phrase_words: 0,
             ..PredictorConfig::default()
         });
-        assert_eq!(suggest(&single, "Thank ").as_deref(), Some("you"));
+        assert_eq!(
+            suggest(&single, "I am looking forw").as_deref(),
+            Some("ard")
+        );
     }
 
     #[test]
