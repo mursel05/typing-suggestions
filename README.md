@@ -23,7 +23,7 @@ cargo build --release
 .\target\release\typing-suggestions.exe
 ```
 
-Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, open Settings or exit. Settings has four pages: **General** (suggestions, starting with Windows, automatic updates, typo corrections), **Languages**, **Privacy** (learning, encryption, exporting or resetting what it has learned) and **Statistics** (usage, checking for updates, editing or reloading the config file). Changes apply immediately, and the window follows the Windows light or dark theme.
+Right-click the tray icon to pause, turn suggestions off or on for the app you were just using, open Settings or exit. Settings has four pages: **General** (suggestions, starting with Windows, automatic updates, typo corrections), **Languages**, **Privacy** (learning, exporting or resetting what it has learned) and **Statistics** (usage, checking for updates, editing or reloading the config file). Changes apply immediately, and the window follows the Windows light or dark theme.
 
 **Export learned words** writes a plain text file (`word<TAB>count`) that anyone who can open it can read, unlike the encrypted model. The app warns about this and asks where to save it. Versions up to 0.4.0 saved exports as `learned-words-*.txt` in `%LOCALAPPDATA%\typing-suggestions`; delete those if you no longer need them.
 
@@ -62,7 +62,7 @@ tsg help
 | `base_dictionary` | `true` | Complete common words before the model has learned them |
 | `typo_correction` | `true` | Offer the corrected word (shown as `→ word`) when what you typed matches no known word; Tab replaces it |
 | `never_suggest` | `[]` | Words never to suggest (Shift+Esc adds to this) |
-| `encrypt_model` | `true` | Encrypt the learned model with Windows DPAPI (readable only by your Windows account) |
+| `encrypt_model` | `true` | Encrypt the learned model with Windows DPAPI (readable only by your Windows account); change it only in this file |
 | `check_for_updates` | `true` | Look for a new release on GitHub once a day |
 | `next_word_model` | `true` | Use the built-in English next-word model |
 | `languages` | `["en"]` | Base dictionaries to use; a language other than `en` is downloaded from the release of your version |

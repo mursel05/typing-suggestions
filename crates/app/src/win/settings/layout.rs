@@ -183,10 +183,6 @@ fn privacy(builder: &mut Builder) {
             Role::Switch(Switch::Config(Toggle::Learn)),
             "Learn from my typing",
         ),
-        (
-            Role::Switch(Switch::Config(Toggle::EncryptModel)),
-            "Encrypt learned words",
-        ),
         (Role::Action(Command::ExportWords), "Export learned words"),
         (Role::Action(Command::ResetWords), "Reset learned words"),
     ];
