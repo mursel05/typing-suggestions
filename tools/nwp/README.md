@@ -28,15 +28,18 @@ python tools/nwp/compare.py crates/predictor/data/az/nwp.bin az_nwp.bin --text h
 
 ## Choosing the hidden size on a GPU
 
-`run_size_compare.ps1` trains the Azerbaijani model at hidden size 128 and 256 on an NVIDIA GPU and compares them. The shipped `az/nwp.bin` is its 256 model:
+`run_size_compare.ps1` trains a language's next-word model at hidden size 128 and 256 on an NVIDIA GPU and compares them with the shipped model. The shipped `az/nwp.bin` is its Azerbaijani 256 model:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\nwp\run_size_compare.ps1 -CheckOnly
-powershell -ExecutionPolicy Bypass -File tools\nwp\run_size_compare.ps1
+powershell -ExecutionPolicy Bypass -File tools\nwp\run_size_compare.ps1 -Language az
+powershell -ExecutionPolicy Bypass -File tools\nwp\run_size_compare.ps1 -Language en -Hidden 256
 ```
 
 - `-CheckOnly` checks the driver, installs Python if needed, and installs a CUDA build of PyTorch into `%USERPROFILE%\tsg-train\venv`, picking the newest CUDA version the driver supports.
-- The full run downloads one FineWeb-2 `azj_Latn` shard (about 3.5 GB, ODC-By), the Azerbaijani Wikipedia dump and Tatoeba, prepares the corpus, trains both sizes, and writes `%USERPROFILE%\tsg-train\runs\results.txt`. It keeps the computer awake while it runs, and every step resumes where it stopped when the script is run again.
-- `prepare_corpus.py` samples about 2.5M FineWeb-2 sentences, adds Wikipedia and Tatoeba, removes duplicates, and holds out `eval.txt` by sentence hash, so no evaluation sentence is in training. With `--folding`, a fraction of training sentences (`--fold-fraction`, default 0.2) is also added without diacritics, using the replacement table in `data/az_folding.tsv`, so the model learns how people type without Azerbaijani letters. `eval_folded.txt` is the same evaluation text without diacritics.
+- Everything that differs between languages is in `recipes/<code>.psd1`: the files to download (a `WikiText` entry extracts a Wikipedia dump), the `prepare_corpus.py` arguments, the trainer (`train.py` for whole words, `train_subword.py` for stems and suffixes) with its extra arguments, and the shipped model to compare against. `{data}`, `{tools}` and `{repo}` in a recipe stand for the download folder, this folder and the repository.
+- `az` downloads one FineWeb-2 `azj_Latn` shard (about 4.8 GB, ODC-By), the Azerbaijani Wikipedia dump and Tatoeba. `en` downloads the first shard of the FineWeb `sample-10BT` sample (about 2.1 GB, ODC-By) and the English sentences of Tatoeba, and trains the whole-word model with the `en_30k.txt` vocabulary.
+- The run prepares the corpus in `%USERPROFILE%\tsg-train\data\corpus-<code>`, trains each size, and writes `%USERPROFILE%\tsg-train\runs\results-<code>.txt`. It keeps the computer awake while it runs, and every step resumes where it stopped when the script is run again.
+- `prepare_corpus.py` samples sentences from the parquet files, adds the text and TSV sources, removes duplicates, and holds out `eval.txt` by sentence hash, so no evaluation sentence is in training. With several sources it also writes `eval_<source>.txt` for each one, because a shipped model may have been trained on one of the sources. With `--folding`, a fraction of training sentences (`--fold-fraction`, default 0.2) is also added with the replacements in the folding table, such as `data/az_folding.tsv`, which removes Azerbaijani diacritics, and `eval_folded.txt` is the evaluation text folded the same way.
 - `train.py` and `train_subword.py` take `--device auto|cpu|cuda` (auto uses the GPU when PyTorch sees one).
 - `cargo run --release -p predictor --example nwp_latency -- a.bin b.bin --text eval.txt` measures Rust inference time per key while typing the text, with the worst case for the first key of each word, where the context changes.
