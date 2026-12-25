@@ -3,6 +3,7 @@ mod caret;
 mod caret_worker;
 mod cli;
 mod controller;
+mod dark_menu;
 mod diagnostics;
 mod dpapi;
 mod focus;
