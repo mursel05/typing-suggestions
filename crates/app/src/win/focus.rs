@@ -446,13 +446,21 @@ mod tests {
                 Some(WPARAM(position)),
                 Some(LPARAM(position as isize)),
             );
-            element_is_inside_word(&element)
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match element_is_inside_word(&element) {
+                    Err(error) if timed_out(&error) && Instant::now() < deadline => {}
+                    answer => break answer,
+                }
+            }
         };
         let answers = [4, 9, 13].map(inside_word_at);
         finish_sender.send(()).unwrap();
         app.join().unwrap();
 
-        let results = answers.each_ref().map(|answer| matches!(answer, Ok(true)));
-        assert_eq!(results, [true, false, false], "{answers:?}");
+        assert!(
+            matches!(answers, [Ok(true), Ok(false), Ok(false)]),
+            "{answers:?}"
+        );
     }
 }
