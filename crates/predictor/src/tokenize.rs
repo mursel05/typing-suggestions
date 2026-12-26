@@ -21,6 +21,15 @@ pub fn is_sentence_end(c: char) -> bool {
     matches!(c, '.' | '!' | '?' | '\n' | '\r' | ';' | ':' | '…')
 }
 
+pub fn is_inside_word(after_caret: &str) -> bool {
+    let mut chars = after_caret.chars();
+    match chars.next() {
+        Some(next) if is_joiner(next) => chars.next().is_some_and(char::is_alphanumeric),
+        Some(next) => next.is_alphanumeric(),
+        None => false,
+    }
+}
+
 const MAX_CONNECTOR_RUN: usize = 3;
 
 pub fn is_connector(c: char) -> bool {
@@ -176,6 +185,16 @@ pub fn recent_words(text: &str, limit: usize) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caret_followed_by_more_of_the_word_is_inside_it() {
+        for after in ["times", "2", "əm", "'t", "’t", "-thing", "_id"] {
+            assert!(is_inside_word(after), "{after:?}");
+        }
+        for after in ["", " times", "\n", "\r\n", ", ok", ".", "' ", "-", ")"] {
+            assert!(!is_inside_word(after), "{after:?}");
+        }
+    }
 
     #[test]
     fn marks_sentence_ends_and_collects_recent_words_across_them() {

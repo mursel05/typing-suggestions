@@ -47,6 +47,8 @@ Our own `SendInput` events carry a marker in `dwExtraInfo` and are ignored by th
 
 If no caret is found the suggestion is not shown.
 
+Nothing is shown when the caret is inside a word (`some|times`), because the ghost text would be drawn over the rest of it. The check reads the two characters after the caret through the same UI Automation text range: a letter or digit, or an apostrophe, hyphen or underscore followed by one, means the word continues. That text is only tested, never stored or learned. Controls without a text pattern cannot be checked and still show suggestions.
+
 ## Overlay
 
 While you type along the ghost text (the new suggestion is the tail of the one on screen), the overlay stays up and is redrawn at the new caret instead of hiding and reappearing, so it doesn't flicker. It is shifted right immediately by the measured width of the typed characters, then snapped to the real caret once the lookup returns. It is never accepted until it has been redrawn for the latest keystroke.

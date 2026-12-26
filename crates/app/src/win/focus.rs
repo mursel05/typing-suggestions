@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 
+use engine::predictor::is_inside_word;
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Ole::{
@@ -82,6 +83,7 @@ pub fn is_win32_password_edit(window: HWND) -> bool {
 }
 
 const ANSWER_TIMEOUT_MS: u32 = 500;
+const CHARS_THAT_SHOW_A_WORD_CONTINUES: i32 = 2;
 
 pub struct Automation {
     client: IUIAutomation,
@@ -118,6 +120,7 @@ unsafe fn is_off_limits(element: &IUIAutomationElement) -> windows::core::Result
 pub struct TextContext {
     pub before_caret: String,
     pub caret: Option<CaretRect>,
+    pub inside_word: bool,
 }
 
 impl Automation {
@@ -147,7 +150,16 @@ impl Automation {
             Ok(Some(TextContext {
                 before_caret,
                 caret: caret_rect,
+                inside_word: range_is_inside_word(&caret),
             }))
+        }
+    }
+
+    pub fn caret_is_inside_word(&self) -> bool {
+        unsafe {
+            self.client
+                .GetFocusedElement()
+                .is_ok_and(|element| element_is_inside_word(&element))
         }
     }
 
@@ -209,6 +221,35 @@ unsafe fn caret_range(element: &IUIAutomationElement) -> Option<IUIAutomationTex
             return None;
         }
         selection.GetElement(0).ok()
+    }
+}
+
+unsafe fn element_is_inside_word(element: &IUIAutomationElement) -> bool {
+    unsafe {
+        matches!(is_off_limits(element), Ok(false))
+            && caret_range(element).is_some_and(|caret| range_is_inside_word(&caret))
+    }
+}
+
+unsafe fn range_is_inside_word(caret: &IUIAutomationTextRange) -> bool {
+    unsafe {
+        text_after(caret, CHARS_THAT_SHOW_A_WORD_CONTINUES)
+            .is_ok_and(|after| is_inside_word(&after))
+    }
+}
+
+unsafe fn text_after(caret: &IUIAutomationTextRange, chars: i32) -> windows::core::Result<String> {
+    unsafe {
+        let after = caret.Clone()?;
+        after.MoveEndpointByRange(
+            TextPatternRangeEndpoint_End,
+            caret,
+            TextPatternRangeEndpoint_Start,
+        )?;
+        after.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, chars)?;
+        Ok(String::from_utf16_lossy(
+            &after.GetText(chars.saturating_mul(2))?,
+        ))
     }
 }
 
@@ -291,10 +332,12 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+    use windows::Win32::UI::Controls::EM_SETSEL;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
-        WINDOW_EX_STYLE, WS_POPUP,
+        SendMessageW, WINDOW_EX_STYLE, WS_POPUP,
     };
     use windows::core::w;
 
@@ -350,5 +393,56 @@ mod tests {
 
         assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
         assert!(result.is_err_and(|error| timed_out(&error)));
+    }
+
+    #[test]
+    fn a_caret_between_letters_of_an_edit_control_is_inside_a_word() {
+        let (window_sender, window_receiver) = mpsc::channel();
+        let (finish_sender, finish_receiver) = mpsc::channel::<()>();
+        let app = thread::spawn(move || unsafe {
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("Edit"),
+                w!("sometimes, ok"),
+                WS_POPUP,
+                0,
+                0,
+                200,
+                20,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            window_sender.send(window.0 as isize).unwrap();
+            while finish_receiver.try_recv().is_err() {
+                let mut message = MSG::default();
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&message);
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            let _ = DestroyWindow(window);
+        });
+
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        let automation = Automation::new().unwrap();
+        let window = HWND(window_receiver.recv().unwrap() as *mut _);
+        let element = unsafe { automation.client.ElementFromHandle(window) }.unwrap();
+        let inside_word_at = |position: usize| unsafe {
+            SendMessageW(
+                window,
+                EM_SETSEL,
+                Some(WPARAM(position)),
+                Some(LPARAM(position as isize)),
+            );
+            element_is_inside_word(&element)
+        };
+        let results = [4, 9, 13].map(inside_word_at);
+        finish_sender.send(()).unwrap();
+        app.join().unwrap();
+
+        assert_eq!(results, [true, false, false]);
     }
 }
