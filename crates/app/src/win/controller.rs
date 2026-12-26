@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use engine::predictor::Predictor;
-use engine::update::{UpdateState, Version};
+use engine::update::{UpdateState, UpdateStatus, Version};
 use engine::{AppPaths, Config, Input, Language, Session, Stats, Toggle, app_name, packs};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -29,7 +29,7 @@ use super::inject;
 use super::ipc::{self, Command, Request};
 use super::overlay::Overlay;
 use super::save_dialog;
-use super::settings::{self, SettingsAction, SettingsStats, SettingsValues, Switch};
+use super::settings::{self, SettingsAction, SettingsStats, SettingsValues, Switch, UpdateView};
 use super::shared::{WM_APP_CARET, WM_APP_INPUT, WM_APP_TRAY, shared};
 use super::tray::{self, MenuCommand, Tray};
 use super::updater::{self, Folders, Job, Outcome};
@@ -81,6 +81,7 @@ struct App {
     stats: Stats,
     update_state: UpdateState,
     available_update: Option<Version>,
+    update_status: UpdateStatus,
     language_queue: Vec<Language>,
     reported_languages: HashSet<Language>,
 }
@@ -154,6 +155,7 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
         stats,
         update_state,
         available_update,
+        update_status: UpdateStatus::from_available(available_update),
         language_queue: Vec::new(),
         reported_languages: HashSet::new(),
     };
@@ -641,7 +643,20 @@ impl App {
         }
     }
 
+    fn update_view(&self) -> UpdateView {
+        UpdateView {
+            status: self.update_status,
+            installed: updater::installed_by_setup(),
+        }
+    }
+
+    fn set_update_status(&mut self, status: UpdateStatus) {
+        self.update_status = status;
+        settings::set_update(self.update_view());
+    }
+
     fn open_settings(&mut self) {
+        settings::set_update(self.update_view());
         if let Err(error) = settings::open(
             self.hwnd,
             WM_APP_SETTINGS,
@@ -657,8 +672,11 @@ impl App {
             match action {
                 SettingsAction::Set(switch, on) => self.change_setting(switch, on),
                 SettingsAction::CheckForUpdates => {
-                    self.start_update_job(Job::Check { manual: true });
+                    if self.start_update_job(Job::Check { manual: true }) {
+                        self.set_update_status(UpdateStatus::Checking);
+                    }
                 }
+                SettingsAction::InstallUpdate => self.install_update(),
                 SettingsAction::ExportWords(window) => {
                     save_dialog::ask_for_text_file(window, self.hwnd, WM_APP_EXPORT);
                 }
@@ -682,11 +700,16 @@ impl App {
                 }
             }
         }
-        self.available_update = self
-            .config
-            .check_for_updates
-            .then(|| self.update_state.newer_than_current())
-            .flatten();
+        if switch == Switch::Config(Toggle::CheckForUpdates) {
+            self.available_update = self
+                .config
+                .check_for_updates
+                .then(|| self.update_state.newer_than_current())
+                .flatten();
+            if !self.update_status.is_busy() {
+                self.set_update_status(UpdateStatus::from_available(self.available_update));
+            }
+        }
         self.save_config();
         self.session.set_learning(self.config.learn);
         let languages_changed = matches!(
@@ -1029,13 +1052,15 @@ impl App {
         updater::spawn(self.hwnd, WM_APP_UPDATE, job, folders)
     }
 
-    fn start_update_job(&mut self, job: Job) {
-        if !self.spawn_update_job(job) && job != (Job::Check { manual: false }) {
+    fn start_update_job(&mut self, job: Job) -> bool {
+        let started = self.spawn_update_job(job);
+        if !started && job != (Job::Check { manual: false }) {
             self.notify(
                 "Typing Suggestions",
                 "A download or update check is already running.",
             );
         }
+        started
     }
 
     fn install_update(&mut self) {
@@ -1056,13 +1081,15 @@ impl App {
             }
             return;
         }
-        self.notify(
-            "Downloading update",
-            &format!(
-                "Typing Suggestions {version} is downloading. It installs and restarts by itself."
-            ),
-        );
-        self.start_update_job(Job::Install { version });
+        if self.start_update_job(Job::Install { version }) {
+            self.set_update_status(UpdateStatus::Downloading(version));
+            self.notify(
+                "Downloading update",
+                &format!(
+                    "Typing Suggestions {version} is downloading. It installs and restarts by itself."
+                ),
+            );
+        }
     }
 
     fn on_update(&mut self) {
@@ -1079,11 +1106,14 @@ impl App {
                 let newer = self.update_state.newer_than_current();
                 let newly_found = newer.is_some() && newer != self.available_update;
                 self.available_update = newer;
+                self.set_update_status(
+                    newer.map_or(UpdateStatus::UpToDate, UpdateStatus::Available),
+                );
                 match newer {
                     Some(version) if newly_found || manual => self.notify(
                         "Update available",
                         &format!(
-                            "Typing Suggestions {version} is available. Right-click the tray icon and choose Install update."
+                            "Typing Suggestions {version} is available. Install it from Settings or the tray icon."
                         ),
                     ),
                     None if manual => self.notify(
@@ -1101,6 +1131,7 @@ impl App {
                 self.persist();
                 if let Err(error) = updater::launch_installer(&installer) {
                     log::error!("failed to start the installer: {error:#}");
+                    self.set_update_status(UpdateStatus::InstallFailed(version));
                     self.notify("Update failed", &format!("{error:#}"));
                 }
             }
@@ -1117,7 +1148,15 @@ impl App {
                             );
                         }
                     }
-                    Job::Check { manual: true } | Job::Install { .. } => {
+                    Job::Check { manual: true } => {
+                        self.set_update_status(
+                            self.available_update
+                                .map_or(UpdateStatus::CheckFailed, UpdateStatus::Available),
+                        );
+                        self.notify("Update failed", &error);
+                    }
+                    Job::Install { version } => {
+                        self.set_update_status(UpdateStatus::InstallFailed(version));
                         self.notify("Update failed", &error);
                     }
                 }

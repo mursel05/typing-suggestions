@@ -4,7 +4,7 @@ mod theme;
 
 use std::cell::{Cell, RefCell};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, DT_CENTER, DT_LEFT,
     DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT,
@@ -23,18 +23,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BS_PUSHBUTTON, BS_PUSHLIKE, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GetClientRect, GetDlgItem, GetWindowTextW, HMENU, IDCANCEL, IDOK, IDYES, IsChild,
     IsDialogMessageW, IsWindow, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MB_YESNO, MSG,
-    MessageBoxW, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow,
-    UIS_INITIALIZE, UISF_HIDEFOCUS, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHANGEUISTATE, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_NOTIFY, WM_QUERYUISTATE,
-    WM_SETFONT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW, WS_CAPTION, WS_CHILD,
-    WS_CLIPCHILDREN, WS_GROUP, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    MessageBoxW, PostMessageW, RegisterClassW, SIZE_MINIMIZED, SW_HIDE, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
+    ShowWindow, UIS_INITIALIZE, UISF_HIDEFOCUS, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHANGEUISTATE,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_NOTIFY,
+    WM_QUERYUISTATE, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WNDCLASSW,
+    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+use engine::update::UpdateStatus;
 use engine::{Language, Toggle};
 
-use self::layout::{Command, Item, Page, Role, WIDTH};
+use self::layout::{Command, Item, Page, Role, Size};
 use self::theme::Palette;
 use super::icon::{IconSize, app_icon};
 
@@ -63,6 +65,36 @@ impl SettingsValues {
             Switch::Config(Toggle::BaseDictionary) => self.base_dictionary,
             Switch::Config(Toggle::TypoCorrection) => self.typo_correction,
             Switch::Config(Toggle::CheckForUpdates) => self.check_for_updates,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UpdateView {
+    pub status: UpdateStatus,
+    pub installed: bool,
+}
+
+impl UpdateView {
+    fn button_label(self) -> &'static str {
+        if self.status.is_busy() {
+            "Please wait..."
+        } else if self.status.offered().is_none() {
+            "Check for updates"
+        } else if self.installed {
+            "Install update"
+        } else {
+            "Download..."
+        }
+    }
+
+    fn action(self) -> Option<SettingsAction> {
+        if self.status.is_busy() {
+            None
+        } else if self.status.offered().is_some() {
+            Some(SettingsAction::InstallUpdate)
+        } else {
+            Some(SettingsAction::CheckForUpdates)
         }
     }
 }
@@ -102,6 +134,7 @@ pub enum Switch {
 pub enum SettingsAction {
     Set(Switch, bool),
     CheckForUpdates,
+    InstallUpdate,
     ExportWords(HWND),
     ResetModel,
     ReloadConfig,
@@ -150,6 +183,10 @@ impl Style {
         scale(value, self.dpi)
     }
 
+    fn logical(&self, pixels: i32) -> i32 {
+        pixels * 96 / self.dpi as i32
+    }
+
     fn delete_fonts(&self) {
         for font in [self.body, self.small, self.heading] {
             let _ = unsafe { DeleteObject(HGDIOBJ(font.0)) };
@@ -161,6 +198,7 @@ thread_local! {
     static WINDOW: Cell<Option<HWND>> = const { Cell::new(None) };
     static STYLE: Cell<Option<Style>> = const { Cell::new(None) };
     static PAGE: Cell<Page> = const { Cell::new(Page::General) };
+    static UPDATE: Cell<UpdateView> = Cell::new(UpdateView::default());
     static GRAPHICS: Cell<Option<usize>> = const { Cell::new(None) };
     static NOTIFY: Cell<Option<(HWND, u32)>> = const { Cell::new(None) };
     static PENDING: RefCell<Vec<SettingsAction>> = const { RefCell::new(Vec::new()) };
@@ -211,6 +249,13 @@ pub fn refresh(values: &SettingsValues, stats: &SettingsStats) {
 pub fn update_stats(stats: &SettingsStats) {
     if let Some(window) = open_window() {
         set_stats(window, stats);
+    }
+}
+
+pub fn set_update(view: UpdateView) {
+    let changed = UPDATE.with(|cell| cell.replace(view)) != view;
+    if changed && let Some(window) = open_window() {
+        redraw(window);
     }
 }
 
@@ -304,7 +349,7 @@ fn focus_current_page(window: HWND) {
 }
 
 fn window_style() -> WINDOW_STYLE {
-    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN
+    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN
 }
 
 fn control_style(item: &Item) -> (PCWSTR, u32) {
@@ -318,7 +363,9 @@ fn control_style(item: &Item) -> (PCWSTR, u32) {
         Role::Heading => (w!("STATIC"), STATIC_OWNER_DRAW | WS_GROUP.0),
         Role::Stat(_) => (w!("STATIC"), STATIC_OWNER_DRAW),
         Role::Switch(_) => (w!("BUTTON"), BS_AUTOCHECKBOX as u32 | tab_stop),
-        Role::Action(_) | Role::Button(_) => (w!("BUTTON"), BS_PUSHBUTTON as u32 | tab_stop),
+        Role::Action(_) | Role::Button(_) | Role::Update => {
+            (w!("BUTTON"), BS_PUSHBUTTON as u32 | tab_stop)
+        }
     }
 }
 
@@ -326,8 +373,8 @@ fn resize(window: HWND, style: &Style) {
     let mut area = RECT {
         left: 0,
         top: 0,
-        right: style.px(WIDTH),
-        bottom: style.px(layout::height(&layout::items())),
+        right: style.px(Size::DEFAULT.width),
+        bottom: style.px(Size::DEFAULT.height),
     };
     unsafe {
         if AdjustWindowRectExForDpi(
@@ -352,8 +399,17 @@ fn resize(window: HWND, style: &Style) {
     }
 }
 
+fn client_size(window: HWND, style: &Style) -> Size {
+    let mut area = RECT::default();
+    let _ = unsafe { GetClientRect(window, &mut area) };
+    Size {
+        width: style.logical(area.right),
+        height: style.logical(area.bottom),
+    }
+}
+
 fn place_controls(window: HWND, style: &Style) {
-    for item in layout::items() {
+    for item in layout::items_for(client_size(window, style)) {
         let Some(control) = control(window, item.id) else {
             continue;
         };
@@ -495,7 +551,7 @@ fn description(role: Role, checked: bool) -> &'static str {
         },
         Role::Action(Command::ExportWords) => "Saves a plain text file",
         Role::Action(Command::ResetWords) => "A backup of the model is kept",
-        Role::Action(Command::CheckForUpdates) => "Looks for a newer release on GitHub",
+        Role::Action(Command::EditConfig) => "Opens config.toml in Notepad",
         _ => "",
     }
 }
@@ -504,7 +560,7 @@ fn pill(command: Command) -> (&'static str, i32) {
     match command {
         Command::ExportWords => ("Export...", 92),
         Command::ResetWords => ("Reset...", 92),
-        _ => ("Check for updates", 136),
+        _ => ("Open", 92),
     }
 }
 
@@ -622,7 +678,7 @@ fn draw_control(style: &Style, item: &Item, control: HWND, hdc: HDC, area: RECT,
                 single | DT_CENTER,
             );
         }
-        Role::Switch(_) | Role::Action(_) => {
+        Role::Switch(_) | Role::Action(_) | Role::Update => {
             let back = if state.hot && !state.disabled {
                 palette.hover
             } else {
@@ -644,27 +700,53 @@ fn draw_control(style: &Style, item: &Item, control: HWND, hdc: HDC, area: RECT,
                 single | DT_LEFT,
             );
             let detail = inset(16, 32, 150, 8);
-            let detail_text = description(item.role, checked);
+            let update = UPDATE.with(Cell::get);
+            let detail_text = match item.role {
+                Role::Update => update.status.detail(),
+                role => description(role, checked).to_owned(),
+            };
             paint::text(
                 hdc,
-                detail_text,
+                &detail_text,
                 detail,
                 style.small,
                 palette.subtle,
                 single | DT_LEFT,
             );
-            if let Role::Action(command) = item.role {
-                draw_pill(style, command, hdc, area, state.pressed);
-            } else {
-                draw_toggle(style, hdc, area, checked, state.disabled);
+            match item.role {
+                Role::Action(command) => {
+                    let (label, width) = pill(command);
+                    let color = if command == Command::ResetWords {
+                        palette.danger
+                    } else {
+                        palette.text
+                    };
+                    draw_pill(style, (label, width, color), hdc, area, state.pressed);
+                }
+                Role::Update => {
+                    let color = if update.status.is_busy() {
+                        palette.subtle
+                    } else {
+                        palette.text
+                    };
+                    let pill = (update.button_label(), 136, color);
+                    let pressed = state.pressed && !update.status.is_busy();
+                    draw_pill(style, pill, hdc, area, pressed);
+                }
+                _ => draw_toggle(style, hdc, area, checked, state.disabled),
             }
         }
     }
 }
 
-fn draw_pill(style: &Style, command: Command, hdc: HDC, area: RECT, pressed: bool) {
+fn draw_pill(
+    style: &Style,
+    (label, width, idle_color): (&str, i32, COLORREF),
+    hdc: HDC,
+    area: RECT,
+    pressed: bool,
+) {
     let palette = &style.palette;
-    let (label, width) = pill(command);
     let button = RECT {
         left: area.right - style.px(16 + width),
         top: area.top + style.px(13),
@@ -686,10 +768,8 @@ fn draw_pill(style: &Style, command: Command, hdc: HDC, area: RECT, pressed: boo
     );
     let color = if pressed {
         palette.selected_text
-    } else if command == Command::ResetWords {
-        palette.danger
     } else {
-        palette.text
+        idle_color
     };
     let format = DT_SINGLELINE | DT_VCENTER | DT_CENTER;
     paint::text(hdc, label, button, style.body, color, format);
@@ -780,7 +860,6 @@ fn notify(action: SettingsAction) {
 
 fn run(window: HWND, command: Command) {
     match command {
-        Command::CheckForUpdates => notify(SettingsAction::CheckForUpdates),
         Command::ExportWords => {
             if confirm_export(window) {
                 notify(SettingsAction::ExportWords(window));
@@ -819,6 +898,11 @@ fn clicked(window: HWND, id: i32) {
             }
         }
         Role::Action(command) | Role::Button(command) => run(window, command),
+        Role::Update => {
+            if let Some(action) = UPDATE.with(Cell::get).action() {
+                notify(action);
+            }
+        }
         Role::Heading | Role::Stat(_) => {}
     }
 }
@@ -927,6 +1011,13 @@ unsafe extern "system" fn settings_proc(
         }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
             change_theme(window);
+            LRESULT(0)
+        }
+        WM_SIZE if wparam.0 != SIZE_MINIMIZED as usize => {
+            if let Some(style) = STYLE.with(Cell::get) {
+                place_controls(window, &style);
+                redraw(window);
+            }
             LRESULT(0)
         }
         WM_DPICHANGED => {

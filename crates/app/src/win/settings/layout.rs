@@ -2,17 +2,58 @@ use engine::{Language, Toggle};
 
 use super::Switch;
 
-pub const WIDTH: i32 = 680;
-const MINIMUM_HEIGHT: i32 = 444;
+const WIDTH: i32 = 680;
+const HEIGHT: i32 = 444;
 const SIDEBAR: i32 = 190;
 const CONTENT_LEFT: i32 = 202;
-const CONTENT_WIDTH: i32 = WIDTH - CONTENT_LEFT - 24;
+const CONTENT_MARGIN: i32 = 24;
+const MAXIMUM_CONTENT_WIDTH: i32 = 720;
+const SIDEBAR_BUTTON_HEIGHT: i32 = 32;
 const HEADING_HEIGHT: i32 = 32;
 const ROWS_TOP: i32 = 44;
 const ROW_HEIGHT: i32 = 58;
 const ROW_GAP: i32 = 6;
 const TILE_HEIGHT: i32 = 72;
 const BOTTOM_MARGIN: i32 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Size {
+    pub const DEFAULT: Self = Self {
+        width: WIDTH,
+        height: HEIGHT,
+    };
+}
+
+#[derive(Clone, Copy)]
+struct Column {
+    left: i32,
+    width: i32,
+}
+
+impl Column {
+    fn new(window_width: i32) -> Self {
+        let available = window_width - CONTENT_LEFT - CONTENT_MARGIN;
+        let width = available.min(MAXIMUM_CONTENT_WIDTH);
+        Self {
+            left: CONTENT_LEFT + (available - width) / 2,
+            width,
+        }
+    }
+
+    fn area(self, top: i32, height: i32) -> Area {
+        Area {
+            left: self.left,
+            top,
+            width: self.width,
+            height,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -41,17 +82,14 @@ impl Page {
 
     fn heading(self) -> &'static str {
         match self {
-            Self::General => "General",
-            Self::Languages => "Languages",
             Self::Privacy => "Privacy and data",
-            Self::Statistics => "Statistics and about",
+            other => other.title(),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
-    CheckForUpdates,
     ExportWords,
     ResetWords,
     EditConfig,
@@ -65,6 +103,7 @@ pub enum Role {
     Switch(Switch),
     Action(Command),
     Button(Command),
+    Update,
     Stat(usize),
 }
 
@@ -85,9 +124,9 @@ pub struct Item {
     pub area: Area,
 }
 
-#[derive(Default)]
 struct Builder {
     items: Vec<Item>,
+    column: Column,
 }
 
 impl Builder {
@@ -104,21 +143,23 @@ impl Builder {
 
     fn row(&mut self, page: Page, index: usize, role: Role, label: impl Into<String>) {
         let top = ROWS_TOP + index as i32 * (ROW_HEIGHT + ROW_GAP);
-        self.add(role, Some(page), label, content(top, ROW_HEIGHT));
-    }
-}
-
-fn content(top: i32, height: i32) -> Area {
-    Area {
-        left: CONTENT_LEFT,
-        top,
-        width: CONTENT_WIDTH,
-        height,
+        self.add(role, Some(page), label, self.column.area(top, ROW_HEIGHT));
     }
 }
 
 pub fn items() -> Vec<Item> {
-    let mut builder = Builder::default();
+    items_for(Size::DEFAULT)
+}
+
+pub fn items_for(size: Size) -> Vec<Item> {
+    let size = Size {
+        width: size.width.max(WIDTH),
+        height: size.height.max(HEIGHT),
+    };
+    let mut builder = Builder {
+        items: Vec::new(),
+        column: Column::new(size.width),
+    };
     for (index, page) in Page::ALL.into_iter().enumerate() {
         let area = Area {
             left: 8,
@@ -129,12 +170,8 @@ pub fn items() -> Vec<Item> {
         builder.add(Role::Nav(page), None, page.title(), area);
     }
     for page in Page::ALL {
-        builder.add(
-            Role::Heading,
-            Some(page),
-            page.heading(),
-            content(4, HEADING_HEIGHT),
-        );
+        let heading = builder.column.area(4, HEADING_HEIGHT);
+        builder.add(Role::Heading, Some(page), page.heading(), heading);
         match page {
             Page::General => general(&mut builder),
             Page::Languages => languages(&mut builder),
@@ -142,6 +179,18 @@ pub fn items() -> Vec<Item> {
             Page::Statistics => statistics(&mut builder),
         }
     }
+    let reload = Area {
+        left: 8,
+        top: size.height - BOTTOM_MARGIN - SIDEBAR_BUTTON_HEIGHT,
+        width: SIDEBAR - 16,
+        height: SIDEBAR_BUTTON_HEIGHT,
+    };
+    builder.add(
+        Role::Button(Command::Reload),
+        None,
+        "Reload settings",
+        reload,
+    );
     builder.items
 }
 
@@ -158,6 +207,18 @@ fn general(builder: &mut Builder) {
     for (index, (switch, label)) in rows.into_iter().enumerate() {
         builder.row(Page::General, index, Role::Switch(switch), label);
     }
+    builder.row(
+        Page::General,
+        rows.len(),
+        Role::Update,
+        concat!("Version ", env!("CARGO_PKG_VERSION")),
+    );
+    builder.row(
+        Page::General,
+        rows.len() + 1,
+        Role::Action(Command::EditConfig),
+        "Config file",
+    );
 }
 
 fn languages(builder: &mut Builder) {
@@ -192,41 +253,60 @@ fn privacy(builder: &mut Builder) {
 }
 
 fn statistics(builder: &mut Builder) {
-    let tile_width = (CONTENT_WIDTH - ROW_GAP) / 2;
+    let column = builder.column;
+    let tile_width = (column.width - ROW_GAP) / 2;
     for index in 0..4 {
         let area = Area {
-            left: CONTENT_LEFT + (index % 2) as i32 * (tile_width + ROW_GAP),
+            left: column.left + (index % 2) as i32 * (tile_width + ROW_GAP),
             top: ROWS_TOP + (index / 2) as i32 * (TILE_HEIGHT + ROW_GAP),
             width: tile_width,
             height: TILE_HEIGHT,
         };
         builder.add(Role::Stat(index), Some(Page::Statistics), "", area);
     }
-    let version_top = ROWS_TOP + 2 * (TILE_HEIGHT + ROW_GAP);
-    builder.add(
-        Role::Action(Command::CheckForUpdates),
-        Some(Page::Statistics),
-        concat!("Version ", env!("CARGO_PKG_VERSION")),
-        content(version_top, ROW_HEIGHT),
-    );
-    let buttons = [
-        (Command::EditConfig, "Edit config file", 0),
-        (Command::Reload, "Reload settings", 148),
-    ];
-    for (command, label, offset) in buttons {
-        let area = Area {
-            left: CONTENT_LEFT + offset,
-            top: version_top + ROW_HEIGHT + ROW_GAP + 2,
-            width: 140,
-            height: 32,
-        };
-        builder.add(Role::Button(command), Some(Page::Statistics), label, area);
-    }
 }
 
-pub fn height(items: &[Item]) -> i32 {
-    items
-        .iter()
-        .map(|item| item.area.top + item.area.height + BOTTOM_MARGIN)
-        .fold(MINIMUM_HEIGHT, i32::max)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reload(items: &[Item]) -> &Item {
+        items
+            .iter()
+            .find(|item| item.role == Role::Button(Command::Reload))
+            .unwrap()
+    }
+
+    #[test]
+    fn every_control_fits_the_window_at_any_size() {
+        let maximized = Size {
+            width: 1920,
+            height: 1040,
+        };
+        for size in [Size::DEFAULT, maximized] {
+            for item in items_for(size) {
+                assert!(item.area.left + item.area.width <= size.width);
+                assert!(item.area.top + item.area.height <= size.height);
+            }
+        }
+    }
+
+    #[test]
+    fn reload_stays_at_the_bottom_of_the_sidebar_on_every_page() {
+        let items = items();
+        let button = reload(&items);
+        assert_eq!(button.page, None);
+        assert_eq!(button.area.top + button.area.height + BOTTOM_MARGIN, HEIGHT);
+        assert!(button.area.left + button.area.width <= SIDEBAR);
+    }
+
+    #[test]
+    fn a_wide_window_centers_a_capped_content_column() {
+        let column = Column::new(1920);
+        assert_eq!(column.width, MAXIMUM_CONTENT_WIDTH);
+        assert_eq!(
+            column.left - CONTENT_LEFT,
+            1920 - CONTENT_MARGIN - column.left - column.width
+        );
+    }
 }
