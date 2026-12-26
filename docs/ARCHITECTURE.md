@@ -49,6 +49,8 @@ If no caret is found the suggestion is not shown.
 
 Nothing is shown when text follows the caret on the same line (`some|times`, `some| other words`), because the ghost text would be drawn over it. The check reads up to 64 characters after the caret through UI Automation and looks for anything visible before the next line break. That text is only tested, never stored or learned. Controls without a text pattern cannot be checked and still show suggestions.
 
+While a suggestion is on screen the caret is looked up again 50 ms after each answer, because scrolling, resizing and layout changes move the text without any key press. `CaretFollower` in `engine` decides what to do: a shift along the line moves the ghost text with the caret; a bigger move hides it (Tab then goes to the app) until two lookups in a row agree, and then it is drawn at the new place. A caret that has moved is ignored while UI Automation reports the focused field offscreen or the caret outside the field, so nothing is drawn over a toolbar when the field is scrolled away.
+
 ## Overlay
 
 While you type along the ghost text (the new suggestion is the tail of the one on screen), the overlay stays up and is redrawn at the new caret instead of hiding and reappearing, so it doesn't flicker. It is shifted right immediately by the measured width of the typed characters, then snapped to the real caret once the lookup returns. It is never accepted until it has been redrawn for the latest keystroke.

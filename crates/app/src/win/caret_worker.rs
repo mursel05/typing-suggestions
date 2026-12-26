@@ -2,24 +2,33 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 
+use engine::CaretRect;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use super::caret::{self, CaretRect};
+use super::caret;
 use super::diagnostics;
 use super::focus::Automation;
 use super::shared::WM_APP_CARET;
 
 #[derive(Debug, Clone, Copy)]
+pub enum Lookup {
+    Place,
+    Follow { settled_at: Option<CaretRect> },
+}
+
+#[derive(Debug, Clone, Copy)]
 struct Request {
     seq: u64,
+    lookup: Lookup,
     foreground: isize,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct CaretResult {
     pub seq: u64,
+    pub lookup: Lookup,
     pub caret: Option<CaretRect>,
     pub text_ahead: bool,
 }
@@ -50,10 +59,11 @@ impl CaretWorker {
         })
     }
 
-    pub fn request(&self, seq: u64, foreground: HWND) {
+    pub fn request(&self, seq: u64, foreground: HWND, lookup: Lookup) {
         if let Some(sender) = &self.sender {
             let _ = sender.send(Request {
                 seq,
+                lookup,
                 foreground: foreground.0 as isize,
             });
         }
@@ -81,17 +91,31 @@ fn run(receiver: Receiver<Request>, controller: isize) {
             request = newer;
         }
         let foreground = HWND(request.foreground as *mut _);
-        let caret = diagnostics::timed("caret lookup", || {
+        let mut caret = diagnostics::timed("caret lookup", || {
             caret::locate(foreground).or_else(|| automation.as_ref().and_then(Automation::caret))
         });
-        let text_ahead = caret.is_some()
-            && diagnostics::timed("text-ahead check", || {
-                automation
-                    .as_ref()
-                    .is_some_and(Automation::caret_has_text_ahead)
-            });
+        let mut text_ahead = false;
+        match request.lookup {
+            Lookup::Place => {
+                text_ahead = caret.is_some()
+                    && diagnostics::timed("text-ahead check", || {
+                        automation
+                            .as_ref()
+                            .is_some_and(Automation::caret_has_text_ahead)
+                    });
+            }
+            Lookup::Follow { settled_at } if caret != settled_at => {
+                caret = caret.filter(|caret| {
+                    automation
+                        .as_ref()
+                        .is_none_or(|automation| automation.shows_caret(*caret))
+                });
+            }
+            Lookup::Follow { .. } => {}
+        }
         *result_slot() = Some(CaretResult {
             seq: request.seq,
+            lookup: request.lookup,
             caret,
             text_ahead,
         });
