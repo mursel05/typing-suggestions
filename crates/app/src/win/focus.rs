@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 
+use engine::CaretRect;
 use engine::predictor::has_text_ahead_on_line;
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -20,8 +21,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ES_PASSWORD, GWL_STYLE, GetClassNameW, GetWindowLongPtrW, GetWindowThreadProcessId,
 };
 use windows::core::{BOOL, Interface, PWSTR};
-
-use super::caret::CaretRect;
 
 pub fn process_path(window: HWND) -> Option<String> {
     let mut process_id = 0u32;
@@ -164,6 +163,15 @@ impl Automation {
         }
     }
 
+    pub fn shows_caret(&self, caret: CaretRect) -> bool {
+        unsafe {
+            self.client
+                .GetFocusedElement()
+                .and_then(|element| element_shows_caret(&element, caret))
+                .unwrap_or(true)
+        }
+    }
+
     pub fn caret(&self) -> Option<CaretRect> {
         unsafe {
             let element = self.client.GetFocusedElement().ok()?;
@@ -188,6 +196,20 @@ impl Automation {
                 .unwrap_or_default();
             range_caret_rect(&caret, &previous)
         }
+    }
+}
+
+unsafe fn element_shows_caret(
+    element: &IUIAutomationElement,
+    caret: CaretRect,
+) -> windows::core::Result<bool> {
+    unsafe {
+        if element.CurrentIsOffscreen()?.as_bool() {
+            return Ok(false);
+        }
+        let field = element.CurrentBoundingRectangle()?;
+        let has_area = field.right > field.left && field.bottom > field.top;
+        Ok(!has_area || caret.is_inside(field.left, field.top, field.right, field.bottom))
     }
 }
 

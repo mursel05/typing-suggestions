@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
+use engine::CaretRect;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Variant::VARIANT;
@@ -9,24 +10,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId, OBJID_CARET,
 };
 use windows::core::Interface;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CaretRect {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
-}
-
-impl CaretRect {
-    pub fn height(&self) -> i32 {
-        self.bottom - self.top
-    }
-
-    fn is_usable(&self) -> bool {
-        self.height() > 0 && !(self.left == 0 && self.top == 0)
-    }
-}
 
 pub struct FocusInfo {
     pub focus: HWND,

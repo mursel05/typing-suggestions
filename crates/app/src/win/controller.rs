@@ -5,7 +5,10 @@ use std::sync::atomic::Ordering;
 
 use engine::predictor::Predictor;
 use engine::update::{UpdateState, UpdateStatus, Version};
-use engine::{AppPaths, Config, Input, Language, Session, Stats, Toggle, app_name, packs};
+use engine::{
+    AppPaths, CaretFollower, CaretRect, Config, Follow, Input, Language, Session, Stats, Toggle,
+    app_name, packs,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -22,7 +25,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use super::autostart;
 use super::caret;
-use super::caret_worker::CaretWorker;
+use super::caret_worker::{CaretWorker, Lookup};
 use super::diagnostics;
 use super::focus::{self, Automation};
 use super::inject;
@@ -48,6 +51,8 @@ const TIMER_UPDATE: usize = 4;
 const UPDATE_FIRST_CHECK_MS: u32 = 60 * 1000;
 const UPDATE_TIMER_MS: u32 = 6 * 60 * 60 * 1000;
 const TIMER_FOCUS_RETRY: usize = 5;
+const TIMER_FOLLOW: usize = 6;
+const FOLLOW_INTERVAL_MS: u32 = 50;
 const SLOW_FOCUS_RETRY_DELAY_MS: u32 = 2 * 1000;
 const FOCUS_RETRY_DELAY_MS: u32 = 500;
 const STATS_INTERVAL_MS: u32 = 30 * 1000;
@@ -74,6 +79,7 @@ struct App {
     focus_hooks: Vec<HWINEVENTHOOK>,
     pending_seq: u64,
     displayed: Option<String>,
+    follower: Option<CaretFollower>,
     caret_worker: CaretWorker,
     no_caret_apps: HashSet<String>,
     unchecked_apps: HashSet<String>,
@@ -148,6 +154,7 @@ pub fn create(paths: AppPaths, config: Config, predictor: Predictor) -> anyhow::
         focus_hooks,
         pending_seq: 0,
         displayed: None,
+        follower: None,
         caret_worker: CaretWorker::spawn(hwnd)?,
         no_caret_apps: HashSet::new(),
         unchecked_apps: HashSet::new(),
@@ -300,6 +307,9 @@ unsafe extern "system" fn controller_proc(
                 TIMER_SAVE => {
                     with_app(|app| diagnostics::timed("model save", || app.persist()));
                 }
+                TIMER_FOLLOW => {
+                    with_app(App::look_for_caret);
+                }
                 TIMER_FOCUS_RETRY => repost(hwnd, WM_APP_FOCUS),
                 TIMER_STATS => {
                     diagnostics::log_hook_report();
@@ -364,6 +374,7 @@ impl App {
             return;
         }
         state.mark_hidden();
+        self.stop_following();
         if FOCUS_MOVED.with(Cell::get) {
             self.session.doubt_field();
         }
@@ -457,10 +468,16 @@ impl App {
             return;
         };
         match context_caret {
-            Some((caret, text_ahead)) => self.show_at(&text, Some(caret), text_ahead),
-            None => self
-                .caret_worker
-                .request(self.pending_seq, unsafe { GetForegroundWindow() }),
+            Some((caret, text_ahead)) => {
+                if self.show_at(&text, Some(caret), text_ahead) {
+                    self.follow(CaretFollower::shown_from_other_source(caret));
+                }
+            }
+            None => self.caret_worker.request(
+                self.pending_seq,
+                unsafe { GetForegroundWindow() },
+                Lookup::Place,
+            ),
         }
     }
 
@@ -475,10 +492,69 @@ impl App {
         if state.paused.load(Ordering::Relaxed) || self.session.is_suspended() {
             return;
         }
+        if matches!(result.lookup, Lookup::Follow { .. }) {
+            self.follow_caret(result.caret);
+            return;
+        }
         match self.display_text() {
-            Some(text) => self.show_at(&text, result.caret, result.text_ahead),
+            Some(text) => {
+                if self.show_at(&text, result.caret, result.text_ahead)
+                    && let Some(caret) = result.caret
+                {
+                    self.follow(CaretFollower::shown_at(caret));
+                }
+            }
             None => self.hide(),
         }
+    }
+
+    fn follow(&mut self, follower: CaretFollower) {
+        self.follower = Some(follower);
+        unsafe { SetTimer(Some(self.hwnd), TIMER_FOLLOW, FOLLOW_INTERVAL_MS, None) };
+    }
+
+    fn stop_following(&mut self) {
+        if self.follower.take().is_some() {
+            let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FOLLOW) };
+        }
+    }
+
+    fn look_for_caret(&mut self) {
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FOLLOW) };
+        if let Some(follower) = &self.follower {
+            self.caret_worker.request(
+                self.pending_seq,
+                unsafe { GetForegroundWindow() },
+                Lookup::Follow {
+                    settled_at: follower.settled_at(),
+                },
+            );
+        }
+    }
+
+    fn follow_caret(&mut self, seen: Option<CaretRect>) {
+        let Some(mut follower) = self.follower else {
+            return;
+        };
+        match follower.observe(seen) {
+            Follow::Keep => {}
+            Follow::Hide => {
+                shared().mark_hidden();
+                self.overlay.hide();
+            }
+            Follow::MoveTo(caret) => {
+                let shown = self
+                    .displayed
+                    .as_deref()
+                    .is_some_and(|text| self.overlay.show(text, caret));
+                if !shown {
+                    self.hide();
+                    return;
+                }
+                shared().mark_visible(self.pending_seq);
+            }
+        }
+        self.follow(follower);
     }
 
     fn display_text(&self) -> Option<String> {
@@ -490,10 +566,10 @@ impl App {
         })
     }
 
-    fn show_at(&mut self, text: &str, caret: Option<caret::CaretRect>, text_ahead: bool) {
+    fn show_at(&mut self, text: &str, caret: Option<CaretRect>, text_ahead: bool) -> bool {
         if text_ahead {
             self.hide();
-            return;
+            return false;
         }
         let Some(caret) = caret else {
             diagnostics::record_outcome(diagnostics::Outcome::NoCaret);
@@ -503,14 +579,15 @@ impl App {
                 log::info!("no caret position available in {path}");
             }
             self.hide();
-            return;
+            return false;
         };
         let state = shared();
         if state.current_seq() != self.pending_seq {
-            return;
+            return false;
         }
         let is_new = self.displayed.as_deref() != Some(text);
-        if self.overlay.show(text, caret) {
+        let shown = self.overlay.show(text, caret);
+        if shown {
             diagnostics::record_outcome(diagnostics::Outcome::Shown);
             if is_new {
                 self.stats.record_shown();
@@ -520,9 +597,10 @@ impl App {
         } else {
             self.hide();
         }
+        shown
     }
 
-    fn seed_context(&mut self) -> Option<(caret::CaretRect, bool)> {
+    fn seed_context(&mut self) -> Option<(CaretRect, bool)> {
         let context = self.automation.as_ref().and_then(|automation| {
             match automation.text_context(CONTEXT_CHARS) {
                 Ok(context) => context,
@@ -546,6 +624,7 @@ impl App {
 
     fn hide(&mut self) {
         shared().mark_hidden();
+        self.stop_following();
         self.overlay.hide();
         self.displayed = None;
     }
