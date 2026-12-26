@@ -437,20 +437,15 @@ mod tests {
                 Some(WPARAM(position)),
                 Some(LPARAM(position as isize)),
             );
-            let range = caret_range(&element);
-            eprintln!(
-                "position={position} off_limits={:?} range={} after={:?} class={:?}",
-                is_off_limits(&element),
-                range.is_some(),
-                range.map(|range| text_after(&range, 2)),
-                element.CurrentClassName(),
-            );
-            element_is_inside_word(&element)
+            let inside = element_is_inside_word(&element);
+            let after = caret_range(&element).map(|range| text_after(&range, 2));
+            (inside, format!("{:?} {after:?}", is_off_limits(&element)))
         };
-        let results = [4, 9, 13].map(inside_word_at);
+        let answers = [4, 9, 13].map(inside_word_at);
         finish_sender.send(()).unwrap();
         app.join().unwrap();
 
-        assert_eq!(results, [true, false, false]);
+        let results = answers.each_ref().map(|answer| answer.0);
+        assert_eq!(results, [true, false, false], "{answers:?}");
     }
 }
