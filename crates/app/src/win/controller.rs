@@ -455,7 +455,7 @@ impl App {
             return;
         };
         match context_caret {
-            Some(caret) => self.show_at(&text, Some(caret)),
+            Some((caret, text_ahead)) => self.show_at(&text, Some(caret), text_ahead),
             None => self
                 .caret_worker
                 .request(self.pending_seq, unsafe { GetForegroundWindow() }),
@@ -474,7 +474,7 @@ impl App {
             return;
         }
         match self.display_text() {
-            Some(text) => self.show_at(&text, result.caret),
+            Some(text) => self.show_at(&text, result.caret, result.text_ahead),
             None => self.hide(),
         }
     }
@@ -488,7 +488,11 @@ impl App {
         })
     }
 
-    fn show_at(&mut self, text: &str, caret: Option<caret::CaretRect>) {
+    fn show_at(&mut self, text: &str, caret: Option<caret::CaretRect>, text_ahead: bool) {
+        if text_ahead {
+            self.hide();
+            return;
+        }
         let Some(caret) = caret else {
             diagnostics::record_outcome(diagnostics::Outcome::NoCaret);
             if let Some(path) = focus::process_path(unsafe { GetForegroundWindow() })
@@ -516,7 +520,7 @@ impl App {
         }
     }
 
-    fn seed_context(&mut self) -> Option<caret::CaretRect> {
+    fn seed_context(&mut self) -> Option<(caret::CaretRect, bool)> {
         let context = self.automation.as_ref().and_then(|automation| {
             match automation.text_context(CONTEXT_CHARS) {
                 Ok(context) => context,
@@ -529,7 +533,7 @@ impl App {
         match context {
             Some(context) => {
                 self.session.seed(&context.before_caret);
-                context.caret
+                context.caret.map(|caret| (caret, context.text_ahead))
             }
             None => {
                 self.session.skip_context();

@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 
+use engine::predictor::has_text_ahead_on_line;
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Ole::{
@@ -82,6 +83,7 @@ pub fn is_win32_password_edit(window: HWND) -> bool {
 }
 
 const ANSWER_TIMEOUT_MS: u32 = 500;
+const CHARS_CHECKED_AHEAD_OF_CARET: i32 = 64;
 
 pub struct Automation {
     client: IUIAutomation,
@@ -118,6 +120,7 @@ unsafe fn is_off_limits(element: &IUIAutomationElement) -> windows::core::Result
 pub struct TextContext {
     pub before_caret: String,
     pub caret: Option<CaretRect>,
+    pub text_ahead: bool,
 }
 
 impl Automation {
@@ -147,7 +150,17 @@ impl Automation {
             Ok(Some(TextContext {
                 before_caret,
                 caret: caret_rect,
+                text_ahead: range_has_text_ahead(&caret),
             }))
+        }
+    }
+
+    pub fn caret_has_text_ahead(&self) -> bool {
+        unsafe {
+            self.client
+                .GetFocusedElement()
+                .and_then(|element| element_has_text_ahead(&element))
+                .unwrap_or(false)
         }
     }
 
@@ -209,6 +222,43 @@ unsafe fn caret_range(element: &IUIAutomationElement) -> Option<IUIAutomationTex
             return None;
         }
         selection.GetElement(0).ok()
+    }
+}
+
+unsafe fn element_has_text_ahead(element: &IUIAutomationElement) -> windows::core::Result<bool> {
+    unsafe {
+        if is_off_limits(element)? {
+            return Ok(false);
+        }
+        match caret_range(element) {
+            Some(caret) => Ok(has_text_ahead_on_line(&text_after(
+                &caret,
+                CHARS_CHECKED_AHEAD_OF_CARET,
+            )?)),
+            None => Ok(false),
+        }
+    }
+}
+
+unsafe fn range_has_text_ahead(caret: &IUIAutomationTextRange) -> bool {
+    unsafe {
+        text_after(caret, CHARS_CHECKED_AHEAD_OF_CARET)
+            .is_ok_and(|after| has_text_ahead_on_line(&after))
+    }
+}
+
+unsafe fn text_after(caret: &IUIAutomationTextRange, chars: i32) -> windows::core::Result<String> {
+    unsafe {
+        let after = caret.Clone()?;
+        after.MoveEndpointByRange(
+            TextPatternRangeEndpoint_End,
+            caret,
+            TextPatternRangeEndpoint_Start,
+        )?;
+        after.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, chars)?;
+        Ok(String::from_utf16_lossy(
+            &after.GetText(chars.saturating_mul(2))?,
+        ))
     }
 }
 
@@ -291,10 +341,12 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+    use windows::Win32::UI::Controls::EM_SETSEL;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
-        WINDOW_EX_STYLE, WS_POPUP,
+        SendMessageW, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::w;
 
@@ -350,5 +402,65 @@ mod tests {
 
         assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
         assert!(result.is_err_and(|error| timed_out(&error)));
+    }
+
+    #[test]
+    fn a_caret_in_an_edit_control_sees_the_text_left_on_its_line() {
+        let (window_sender, window_receiver) = mpsc::channel();
+        let (finish_sender, finish_receiver) = mpsc::channel::<()>();
+        let app = thread::spawn(move || unsafe {
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("Edit"),
+                w!("sometimes ok   "),
+                WS_POPUP | WS_VISIBLE,
+                0,
+                0,
+                200,
+                20,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            window_sender.send(window.0 as isize).unwrap();
+            while finish_receiver.try_recv().is_err() {
+                let mut message = MSG::default();
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&message);
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            let _ = DestroyWindow(window);
+        });
+
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        let automation = Automation::new().unwrap();
+        let window = HWND(window_receiver.recv().unwrap() as *mut _);
+        let element = unsafe { automation.client.ElementFromHandle(window) }.unwrap();
+        let text_ahead_at = |position: usize| unsafe {
+            SendMessageW(
+                window,
+                EM_SETSEL,
+                Some(WPARAM(position)),
+                Some(LPARAM(position as isize)),
+            );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match element_has_text_ahead(&element) {
+                    Err(error) if timed_out(&error) && Instant::now() < deadline => {}
+                    answer => break answer,
+                }
+            }
+        };
+        let answers = [4, 9, 12].map(text_ahead_at);
+        finish_sender.send(()).unwrap();
+        app.join().unwrap();
+
+        assert!(
+            matches!(answers, [Ok(true), Ok(true), Ok(false)]),
+            "{answers:?}"
+        );
     }
 }

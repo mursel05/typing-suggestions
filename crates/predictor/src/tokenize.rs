@@ -21,6 +21,21 @@ pub fn is_sentence_end(c: char) -> bool {
     matches!(c, '.' | '!' | '?' | '\n' | '\r' | ';' | ':' | '…')
 }
 
+pub fn has_text_ahead_on_line(after_caret: &str) -> bool {
+    after_caret
+        .chars()
+        .take_while(|&c| !is_line_break(c))
+        .any(|c| !c.is_whitespace() && !is_zero_width(c))
+}
+
+fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{2028}' | '\u{2029}')
+}
+
+fn is_zero_width(c: char) -> bool {
+    matches!(c, '\u{200b}' | '\u{feff}')
+}
+
 const MAX_CONNECTOR_RUN: usize = 3;
 
 pub fn is_connector(c: char) -> bool {
@@ -176,6 +191,33 @@ pub fn recent_words(text: &str, limit: usize) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_visible_text_on_the_same_line_counts_as_ahead_of_the_caret() {
+        for after in [
+            "times",
+            " other words",
+            ", ok",
+            ".",
+            ")",
+            "  x\nnext",
+            "\u{200b}a",
+        ] {
+            assert!(has_text_ahead_on_line(after), "{after:?}");
+        }
+        for after in [
+            "",
+            " ",
+            "  \t",
+            "\n",
+            "\r\nnext",
+            " \nnext",
+            "\u{b}next",
+            "\u{200b}",
+        ] {
+            assert!(!has_text_ahead_on_line(after), "{after:?}");
+        }
+    }
 
     #[test]
     fn marks_sentence_ends_and_collects_recent_words_across_them() {
