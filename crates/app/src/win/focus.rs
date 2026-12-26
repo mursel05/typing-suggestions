@@ -159,7 +159,8 @@ impl Automation {
         unsafe {
             self.client
                 .GetFocusedElement()
-                .is_ok_and(|element| element_is_inside_word(&element))
+                .and_then(|element| element_is_inside_word(&element))
+                .unwrap_or(false)
         }
     }
 
@@ -224,10 +225,18 @@ unsafe fn caret_range(element: &IUIAutomationElement) -> Option<IUIAutomationTex
     }
 }
 
-unsafe fn element_is_inside_word(element: &IUIAutomationElement) -> bool {
+unsafe fn element_is_inside_word(element: &IUIAutomationElement) -> windows::core::Result<bool> {
     unsafe {
-        matches!(is_off_limits(element), Ok(false))
-            && caret_range(element).is_some_and(|caret| range_is_inside_word(&caret))
+        if is_off_limits(element)? {
+            return Ok(false);
+        }
+        match caret_range(element) {
+            Some(caret) => Ok(is_inside_word(&text_after(
+                &caret,
+                CHARS_THAT_SHOW_A_WORD_CONTINUES,
+            )?)),
+            None => Ok(false),
+        }
     }
 }
 
@@ -437,15 +446,13 @@ mod tests {
                 Some(WPARAM(position)),
                 Some(LPARAM(position as isize)),
             );
-            let inside = element_is_inside_word(&element);
-            let after = caret_range(&element).map(|range| text_after(&range, 2));
-            (inside, format!("{:?} {after:?}", is_off_limits(&element)))
+            element_is_inside_word(&element)
         };
         let answers = [4, 9, 13].map(inside_word_at);
         finish_sender.send(()).unwrap();
         app.join().unwrap();
 
-        let results = answers.each_ref().map(|answer| answer.0);
+        let results = answers.each_ref().map(|answer| matches!(answer, Ok(true)));
         assert_eq!(results, [true, false, false], "{answers:?}");
     }
 }
