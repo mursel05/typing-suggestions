@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 
-use engine::predictor::is_inside_word;
+use engine::predictor::has_text_ahead_on_line;
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Ole::{
@@ -83,7 +83,7 @@ pub fn is_win32_password_edit(window: HWND) -> bool {
 }
 
 const ANSWER_TIMEOUT_MS: u32 = 500;
-const CHARS_THAT_SHOW_A_WORD_CONTINUES: i32 = 2;
+const CHARS_CHECKED_AHEAD_OF_CARET: i32 = 64;
 
 pub struct Automation {
     client: IUIAutomation,
@@ -120,7 +120,7 @@ unsafe fn is_off_limits(element: &IUIAutomationElement) -> windows::core::Result
 pub struct TextContext {
     pub before_caret: String,
     pub caret: Option<CaretRect>,
-    pub inside_word: bool,
+    pub text_ahead: bool,
 }
 
 impl Automation {
@@ -150,16 +150,16 @@ impl Automation {
             Ok(Some(TextContext {
                 before_caret,
                 caret: caret_rect,
-                inside_word: range_is_inside_word(&caret),
+                text_ahead: range_has_text_ahead(&caret),
             }))
         }
     }
 
-    pub fn caret_is_inside_word(&self) -> bool {
+    pub fn caret_has_text_ahead(&self) -> bool {
         unsafe {
             self.client
                 .GetFocusedElement()
-                .and_then(|element| element_is_inside_word(&element))
+                .and_then(|element| element_has_text_ahead(&element))
                 .unwrap_or(false)
         }
     }
@@ -225,25 +225,25 @@ unsafe fn caret_range(element: &IUIAutomationElement) -> Option<IUIAutomationTex
     }
 }
 
-unsafe fn element_is_inside_word(element: &IUIAutomationElement) -> windows::core::Result<bool> {
+unsafe fn element_has_text_ahead(element: &IUIAutomationElement) -> windows::core::Result<bool> {
     unsafe {
         if is_off_limits(element)? {
             return Ok(false);
         }
         match caret_range(element) {
-            Some(caret) => Ok(is_inside_word(&text_after(
+            Some(caret) => Ok(has_text_ahead_on_line(&text_after(
                 &caret,
-                CHARS_THAT_SHOW_A_WORD_CONTINUES,
+                CHARS_CHECKED_AHEAD_OF_CARET,
             )?)),
             None => Ok(false),
         }
     }
 }
 
-unsafe fn range_is_inside_word(caret: &IUIAutomationTextRange) -> bool {
+unsafe fn range_has_text_ahead(caret: &IUIAutomationTextRange) -> bool {
     unsafe {
-        text_after(caret, CHARS_THAT_SHOW_A_WORD_CONTINUES)
-            .is_ok_and(|after| is_inside_word(&after))
+        text_after(caret, CHARS_CHECKED_AHEAD_OF_CARET)
+            .is_ok_and(|after| has_text_ahead_on_line(&after))
     }
 }
 
@@ -405,14 +405,14 @@ mod tests {
     }
 
     #[test]
-    fn a_caret_between_letters_of_an_edit_control_is_inside_a_word() {
+    fn a_caret_in_an_edit_control_sees_the_text_left_on_its_line() {
         let (window_sender, window_receiver) = mpsc::channel();
         let (finish_sender, finish_receiver) = mpsc::channel::<()>();
         let app = thread::spawn(move || unsafe {
             let window = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("Edit"),
-                w!("sometimes, ok"),
+                w!("sometimes ok   "),
                 WS_POPUP | WS_VISIBLE,
                 0,
                 0,
@@ -439,7 +439,7 @@ mod tests {
         let automation = Automation::new().unwrap();
         let window = HWND(window_receiver.recv().unwrap() as *mut _);
         let element = unsafe { automation.client.ElementFromHandle(window) }.unwrap();
-        let inside_word_at = |position: usize| unsafe {
+        let text_ahead_at = |position: usize| unsafe {
             SendMessageW(
                 window,
                 EM_SETSEL,
@@ -448,18 +448,18 @@ mod tests {
             );
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
-                match element_is_inside_word(&element) {
+                match element_has_text_ahead(&element) {
                     Err(error) if timed_out(&error) && Instant::now() < deadline => {}
                     answer => break answer,
                 }
             }
         };
-        let answers = [4, 9, 13].map(inside_word_at);
+        let answers = [4, 9, 12].map(text_ahead_at);
         finish_sender.send(()).unwrap();
         app.join().unwrap();
 
         assert!(
-            matches!(answers, [Ok(true), Ok(false), Ok(false)]),
+            matches!(answers, [Ok(true), Ok(true), Ok(false)]),
             "{answers:?}"
         );
     }

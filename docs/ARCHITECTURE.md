@@ -47,7 +47,7 @@ Our own `SendInput` events carry a marker in `dwExtraInfo` and are ignored by th
 
 If no caret is found the suggestion is not shown.
 
-Nothing is shown when the caret is inside a word (`some|times`), because the ghost text would be drawn over the rest of it. The check reads the two characters after the caret through the same UI Automation text range: a letter or digit, or an apostrophe, hyphen or underscore followed by one, means the word continues. That text is only tested, never stored or learned. Controls without a text pattern cannot be checked and still show suggestions.
+Nothing is shown when text follows the caret on the same line (`some|times`, `some| other words`), because the ghost text would be drawn over it. The check reads up to 64 characters after the caret through UI Automation and looks for anything visible before the next line break. That text is only tested, never stored or learned. Controls without a text pattern cannot be checked and still show suggestions.
 
 ## Overlay
 

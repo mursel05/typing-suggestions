@@ -21,7 +21,7 @@ struct Request {
 pub struct CaretResult {
     pub seq: u64,
     pub caret: Option<CaretRect>,
-    pub inside_word: bool,
+    pub text_ahead: bool,
 }
 
 static RESULT: Mutex<Option<CaretResult>> = Mutex::new(None);
@@ -84,16 +84,16 @@ fn run(receiver: Receiver<Request>, controller: isize) {
         let caret = diagnostics::timed("caret lookup", || {
             caret::locate(foreground).or_else(|| automation.as_ref().and_then(Automation::caret))
         });
-        let inside_word = caret.is_some()
-            && diagnostics::timed("mid-word check", || {
+        let text_ahead = caret.is_some()
+            && diagnostics::timed("text-ahead check", || {
                 automation
                     .as_ref()
-                    .is_some_and(Automation::caret_is_inside_word)
+                    .is_some_and(Automation::caret_has_text_ahead)
             });
         *result_slot() = Some(CaretResult {
             seq: request.seq,
             caret,
-            inside_word,
+            text_ahead,
         });
         let _ = unsafe {
             PostMessageW(

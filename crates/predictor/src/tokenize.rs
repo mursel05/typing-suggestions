@@ -21,13 +21,19 @@ pub fn is_sentence_end(c: char) -> bool {
     matches!(c, '.' | '!' | '?' | '\n' | '\r' | ';' | ':' | '…')
 }
 
-pub fn is_inside_word(after_caret: &str) -> bool {
-    let mut chars = after_caret.chars();
-    match chars.next() {
-        Some(next) if is_joiner(next) => chars.next().is_some_and(char::is_alphanumeric),
-        Some(next) => next.is_alphanumeric(),
-        None => false,
-    }
+pub fn has_text_ahead_on_line(after_caret: &str) -> bool {
+    after_caret
+        .chars()
+        .take_while(|&c| !is_line_break(c))
+        .any(|c| !c.is_whitespace() && !is_zero_width(c))
+}
+
+fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{2028}' | '\u{2029}')
+}
+
+fn is_zero_width(c: char) -> bool {
+    matches!(c, '\u{200b}' | '\u{feff}')
 }
 
 const MAX_CONNECTOR_RUN: usize = 3;
@@ -187,12 +193,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_caret_followed_by_more_of_the_word_is_inside_it() {
-        for after in ["times", "2", "əm", "'t", "’t", "-thing", "_id"] {
-            assert!(is_inside_word(after), "{after:?}");
+    fn only_visible_text_on_the_same_line_counts_as_ahead_of_the_caret() {
+        for after in [
+            "times",
+            " other words",
+            ", ok",
+            ".",
+            ")",
+            "  x\nnext",
+            "\u{200b}a",
+        ] {
+            assert!(has_text_ahead_on_line(after), "{after:?}");
         }
-        for after in ["", " times", "\n", "\r\n", ", ok", ".", "' ", "-", ")"] {
-            assert!(!is_inside_word(after), "{after:?}");
+        for after in [
+            "",
+            " ",
+            "  \t",
+            "\n",
+            "\r\nnext",
+            " \nnext",
+            "\u{b}next",
+            "\u{200b}",
+        ] {
+            assert!(!has_text_ahead_on_line(after), "{after:?}");
         }
     }
 

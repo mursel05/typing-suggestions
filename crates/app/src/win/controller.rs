@@ -455,7 +455,7 @@ impl App {
             return;
         };
         match context_caret {
-            Some((caret, inside_word)) => self.show_at(&text, Some(caret), inside_word),
+            Some((caret, text_ahead)) => self.show_at(&text, Some(caret), text_ahead),
             None => self
                 .caret_worker
                 .request(self.pending_seq, unsafe { GetForegroundWindow() }),
@@ -474,7 +474,7 @@ impl App {
             return;
         }
         match self.display_text() {
-            Some(text) => self.show_at(&text, result.caret, result.inside_word),
+            Some(text) => self.show_at(&text, result.caret, result.text_ahead),
             None => self.hide(),
         }
     }
@@ -488,8 +488,8 @@ impl App {
         })
     }
 
-    fn show_at(&mut self, text: &str, caret: Option<caret::CaretRect>, inside_word: bool) {
-        if inside_word {
+    fn show_at(&mut self, text: &str, caret: Option<caret::CaretRect>, text_ahead: bool) {
+        if text_ahead {
             self.hide();
             return;
         }
@@ -533,7 +533,7 @@ impl App {
         match context {
             Some(context) => {
                 self.session.seed(&context.before_caret);
-                context.caret.map(|caret| (caret, context.inside_word))
+                context.caret.map(|caret| (caret, context.text_ahead))
             }
             None => {
                 self.session.skip_context();
