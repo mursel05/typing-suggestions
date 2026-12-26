@@ -27,9 +27,9 @@ Right-click the tray icon to pause, turn suggestions off or on for the app you w
 
 **Export learned words** writes a plain text file (`word<TAB>count`) that anyone who can open it can read, unlike the encrypted model. The app warns about this and asks where to save it. Versions up to 0.4.0 saved exports as `learned-words-*.txt` in `%LOCALAPPDATA%\typing-suggestions`; delete those if you no longer need them.
 
-To build the installer locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run `ISCC /DAppVersion=0.6.0 installer\typing-suggestions.iss` after the release build; it writes `dist\typing-suggestions-v0.6.0-setup.exe`.
+To build the installer locally, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run `ISCC /DAppVersion=0.6.1 installer\typing-suggestions.iss` after the release build; it writes `dist\typing-suggestions-v0.6.1-setup.exe`.
 
-To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matching tag (`git tag v0.6.0 && git push origin v0.6.0`). CI builds, tests and attaches the installer, the zip and `SHA256SUMS.txt` to a draft release that you publish from GitHub.
+To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matching tag (`git tag v0.6.1 && git push origin v0.6.1`). CI builds, tests and attaches the installer, the zip and `SHA256SUMS.txt` to a draft release that you publish from GitHub.
 
 ## Teach it your vocabulary
 
