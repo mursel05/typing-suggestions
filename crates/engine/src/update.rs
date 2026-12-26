@@ -181,6 +181,47 @@ impl UpdateState {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UpdateStatus {
+    #[default]
+    Unknown,
+    Checking,
+    UpToDate,
+    Available(Version),
+    Downloading(Version),
+    CheckFailed,
+    InstallFailed(Version),
+}
+
+impl UpdateStatus {
+    pub fn from_available(available: Option<Version>) -> Self {
+        available.map_or(Self::Unknown, Self::Available)
+    }
+
+    pub fn offered(self) -> Option<Version> {
+        match self {
+            Self::Available(version) | Self::InstallFailed(version) => Some(version),
+            _ => None,
+        }
+    }
+
+    pub fn is_busy(self) -> bool {
+        matches!(self, Self::Checking | Self::Downloading(_))
+    }
+
+    pub fn detail(self) -> String {
+        match self {
+            Self::Unknown => "Looks for a newer release on GitHub".into(),
+            Self::Checking => "Checking GitHub...".into(),
+            Self::UpToDate => "You have the latest version".into(),
+            Self::Available(version) => format!("Version {version} is available"),
+            Self::Downloading(version) => format!("Downloading {version}, then restarting"),
+            Self::CheckFailed => "Could not check. Try again".into(),
+            Self::InstallFailed(version) => format!("Could not install {version}. Try again"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +347,28 @@ ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789 *typing-suggest
             current.patch + 1
         ));
         assert!(state.newer_than_current().is_some());
+    }
+
+    #[test]
+    fn update_status_offers_only_versions_that_can_be_installed() {
+        let version = Version::parse("9.0.0").unwrap();
+        assert_eq!(UpdateStatus::from_available(None), UpdateStatus::Unknown);
+        assert_eq!(
+            UpdateStatus::from_available(Some(version)).offered(),
+            Some(version)
+        );
+        assert_eq!(
+            UpdateStatus::InstallFailed(version).offered(),
+            Some(version)
+        );
+        assert_eq!(UpdateStatus::Downloading(version).offered(), None);
+        assert!(UpdateStatus::Downloading(version).is_busy());
+        assert!(UpdateStatus::Checking.is_busy());
+        assert!(!UpdateStatus::UpToDate.is_busy());
+        assert_eq!(
+            UpdateStatus::Available(version).detail(),
+            "Version 9.0.0 is available"
+        );
     }
 
     #[test]
