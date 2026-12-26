@@ -337,7 +337,7 @@ mod tests {
     use windows::Win32::UI::Controls::EM_SETSEL;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
-        SendMessageW, WINDOW_EX_STYLE, WS_POPUP,
+        SendMessageW, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::w;
 
@@ -404,7 +404,7 @@ mod tests {
                 WINDOW_EX_STYLE::default(),
                 w!("Edit"),
                 w!("sometimes, ok"),
-                WS_POPUP,
+                WS_POPUP | WS_VISIBLE,
                 0,
                 0,
                 200,
