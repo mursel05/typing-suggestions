@@ -619,7 +619,6 @@ impl App {
             base_dictionary: self.config.base_dictionary,
             languages: self.config.languages.clone(),
             typo_correction: self.config.typo_correction,
-            encrypt_model: self.config.encrypt_model,
             autostart: autostart::is_enabled(),
             check_for_updates: self.config.check_for_updates,
         }
@@ -670,7 +669,6 @@ impl App {
     }
 
     fn change_setting(&mut self, switch: Switch, on: bool) {
-        let encrypted = self.config.encrypt_model;
         match switch {
             Switch::Config(toggle) => self.config.set(toggle, on),
             Switch::Language(language) => self.config.set_language(language, on),
@@ -703,14 +701,6 @@ impl App {
         if languages_changed {
             self.reported_languages.clear();
             self.queue_languages();
-        }
-        if encrypted != self.config.encrypt_model
-            && let Err(error) = self
-                .session
-                .predictor()
-                .save(&self.paths.model, &super::sealer(&self.config))
-        {
-            log::error!("failed to rewrite model: {error}");
         }
         self.on_focus_changed();
         settings::refresh(&self.settings_values(), &self.settings_stats());

@@ -49,7 +49,6 @@ pub struct SettingsValues {
     pub base_dictionary: bool,
     pub languages: Vec<Language>,
     pub typo_correction: bool,
-    pub encrypt_model: bool,
     pub autostart: bool,
     pub check_for_updates: bool,
 }
@@ -63,7 +62,6 @@ impl SettingsValues {
             Switch::Config(Toggle::Learn) => self.learn,
             Switch::Config(Toggle::BaseDictionary) => self.base_dictionary,
             Switch::Config(Toggle::TypoCorrection) => self.typo_correction,
-            Switch::Config(Toggle::EncryptModel) => self.encrypt_model,
             Switch::Config(Toggle::CheckForUpdates) => self.check_for_updates,
         }
     }
@@ -489,7 +487,6 @@ fn description(role: Role, checked: bool) -> &'static str {
             "Suggest words you have not typed yet"
         }
         Role::Switch(Switch::Config(Toggle::Learn)) => "Stays on this computer",
-        Role::Switch(Switch::Config(Toggle::EncryptModel)) => "Windows DPAPI",
         Role::Switch(Switch::Language(Language::ENGLISH)) => "Included",
         Role::Switch(Switch::Language(language)) => match (language.pack().is_some(), checked) {
             (true, _) => "Downloaded",

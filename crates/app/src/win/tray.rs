@@ -12,6 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
+use super::dark_menu;
 use super::icon::{IconSize, app_icon};
 use super::shared::WM_APP_TRAY;
 
@@ -170,6 +171,7 @@ pub fn show_menu(hwnd: HWND, state: MenuState) -> Option<MenuCommand> {
         (MenuCommand::Exit, HSTRING::from("Exit"), MF_STRING),
     ]);
     let last = items.len() - 1;
+    dark_menu::follow_app_theme();
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         for (index, (command, label, flags)) in items.iter().enumerate() {

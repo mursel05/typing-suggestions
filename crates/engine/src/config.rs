@@ -98,7 +98,6 @@ pub enum Toggle {
     Learn,
     BaseDictionary,
     TypoCorrection,
-    EncryptModel,
     CheckForUpdates,
 }
 
@@ -179,7 +178,6 @@ impl Config {
             Toggle::Learn => self.learn,
             Toggle::BaseDictionary => self.base_dictionary,
             Toggle::TypoCorrection => self.typo_correction,
-            Toggle::EncryptModel => self.encrypt_model,
             Toggle::CheckForUpdates => self.check_for_updates,
         }
     }
@@ -195,7 +193,6 @@ impl Config {
                 }
             }
             Toggle::TypoCorrection => self.typo_correction = on,
-            Toggle::EncryptModel => self.encrypt_model = on,
             Toggle::CheckForUpdates => self.check_for_updates = on,
         }
     }
@@ -389,6 +386,13 @@ mod tests {
         let config = Config::default();
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn keeps_a_turned_off_model_encryption_setting() {
+        let config: Config = toml::from_str("encrypt_model = false").unwrap();
+        let saved = toml::to_string_pretty(&config).unwrap();
+        assert!(!toml::from_str::<Config>(&saved).unwrap().encrypt_model);
     }
 
     #[test]
