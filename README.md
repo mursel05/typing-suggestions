@@ -2,7 +2,11 @@
 
 # Typing Suggestions
 
-Copilot-style inline word and phrase suggestions in every Windows app. Type, see gray ghost text after the caret, press **Tab** to accept all of it, **Ctrl+Right** to accept just the next word of a multi-word phrase, **Ctrl+Space** to see the next of up to 3 candidates (or to ask for one mid-word when none is shown), **Esc** to dismiss, or **Shift+Esc** to forget the suggested word for good. Fully offline: a personal n-gram model learns from what you type and never leaves your machine. The only network requests are downloads from this project's GitHub releases: an optional once-a-day check for new versions, and the files of a language you turn on (see [Updates](#updates)).
+Copilot-style inline word and phrase suggestions in every Windows app.
+
+Type, see gray ghost text after the caret, and press **Tab** to accept all of it. **Ctrl+Right** accepts just the next word of a multi-word phrase. **Ctrl+Space** shows the next of up to 3 candidates, or asks for one mid-word when none is shown. **Esc** dismisses the suggestion, and **Shift+Esc** forgets the suggested word for good.
+
+Fully offline: a personal n-gram model learns from what you type and never leaves your machine.
 
 ![Typing in Notepad: gray suggestions appear after the caret, Tab accepts them, Ctrl+Right accepts one word, and a misspelled word is corrected](assets/demo.gif)
 
