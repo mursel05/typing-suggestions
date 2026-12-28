@@ -1,8 +1,9 @@
+use std::cell::RefCell;
 use std::ffi::c_void;
 
 use engine::CaretRect;
 use engine::predictor::has_text_ahead_on_line;
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Foundation::{CloseHandle, E_FAIL, HWND};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Ole::{
     SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
@@ -11,16 +12,21 @@ use windows::Win32::System::Ole::{
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
-    IUIAutomationTextPattern2, IUIAutomationTextRange, IUIAutomationValuePattern,
-    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
-    UIA_E_TIMEOUT, UIA_TextPattern2Id, UIA_TextPatternId, UIA_ValuePatternId,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCondition, IUIAutomationElement,
+    IUIAutomationTextPattern, IUIAutomationTextPattern2, IUIAutomationTextRange,
+    IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
+    TextUnit_Character, TreeScope_Descendants, UIA_E_TIMEOUT, UIA_HasKeyboardFocusPropertyId,
+    UIA_TextPattern2Id, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ES_PASSWORD, GWL_STYLE, GetClassNameW, GetWindowLongPtrW, GetWindowThreadProcessId,
+    ES_PASSWORD, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowThreadProcessId,
 };
 use windows::core::{BOOL, Interface, PWSTR};
+
+use super::caret;
 
 pub fn process_path(window: HWND) -> Option<String> {
     let mut process_id = 0u32;
@@ -55,25 +61,25 @@ const SHELL_SURFACE_CLASSES: &[&str] = &[
     "WorkerW",
 ];
 
-pub fn is_shell_surface(window: HWND) -> bool {
+fn class_name(window: HWND) -> Option<String> {
     let mut class = [0u16; 128];
     let length = unsafe { GetClassNameW(window, &mut class) };
-    if length <= 0 {
+    (length > 0).then(|| String::from_utf16_lossy(&class[..length as usize]))
+}
+
+pub fn is_shell_surface(window: HWND) -> bool {
+    let Some(name) = class_name(window) else {
         return true;
-    }
-    let name = String::from_utf16_lossy(&class[..length as usize]);
+    };
     SHELL_SURFACE_CLASSES
         .iter()
         .any(|shell| shell.eq_ignore_ascii_case(&name))
 }
 
 pub fn is_win32_password_edit(window: HWND) -> bool {
-    let mut class = [0u16; 64];
-    let length = unsafe { GetClassNameW(window, &mut class) };
-    if length <= 0 {
+    let Some(name) = class_name(window) else {
         return false;
-    }
-    let name = String::from_utf16_lossy(&class[..length as usize]);
+    };
     if !name.eq_ignore_ascii_case("Edit") && !name.to_ascii_lowercase().contains("edit") {
         return false;
     }
@@ -84,8 +90,28 @@ pub fn is_win32_password_edit(window: HWND) -> bool {
 const ANSWER_TIMEOUT_MS: u32 = 500;
 const CHARS_CHECKED_AHEAD_OF_CARET: i32 = 64;
 
+const WEB_VIEW_HOST_CLASS: &str = "Chrome_WidgetWin_0";
+
+fn hosts_web_view(class: &str) -> bool {
+    class == WEB_VIEW_HOST_CLASS
+}
+
+fn focused_web_view() -> Option<HWND> {
+    let focus = caret::focus_info(unsafe { GetForegroundWindow() })?.focus;
+    class_name(focus)
+        .is_some_and(|class| hosts_web_view(&class))
+        .then_some(focus)
+}
+
+struct WebViewField {
+    web_view: HWND,
+    element: IUIAutomationElement,
+}
+
 pub struct Automation {
     client: IUIAutomation,
+    has_focus: IUIAutomationCondition,
+    web_view_field: RefCell<Option<WebViewField>>,
 }
 
 impl Automation {
@@ -96,13 +122,57 @@ impl Automation {
             let timeouts: IUIAutomation2 = client.cast()?;
             timeouts.SetConnectionTimeout(ANSWER_TIMEOUT_MS)?;
             timeouts.SetTransactionTimeout(ANSWER_TIMEOUT_MS)?;
-            Ok(Self { client })
+            let has_focus = client
+                .CreatePropertyCondition(UIA_HasKeyboardFocusPropertyId, &VARIANT::from(true))?;
+            Ok(Self {
+                client,
+                has_focus,
+                web_view_field: RefCell::new(None),
+            })
         }
+    }
+
+    fn focused_element(&self) -> windows::core::Result<IUIAutomationElement> {
+        match focused_web_view() {
+            Some(web_view) => self.focused_in_web_view(web_view),
+            None => unsafe { self.client.GetFocusedElement() },
+        }
+    }
+
+    fn focused_in_web_view(&self, web_view: HWND) -> windows::core::Result<IUIAutomationElement> {
+        let known = self
+            .web_view_field
+            .take()
+            .filter(|field| field.web_view == web_view)
+            .map(|field| field.element)
+            .filter(|element| {
+                unsafe { element.CurrentHasKeyboardFocus() }.is_ok_and(|focused| focused.as_bool())
+            });
+        let element = match known {
+            Some(element) => element,
+            None => unsafe {
+                self.client
+                    .ElementFromHandle(web_view)?
+                    .FindFirst(TreeScope_Descendants, &self.has_focus)
+                    .map_err(|error| {
+                        if error.code().is_ok() {
+                            windows::core::Error::new(E_FAIL, "nothing in the web view has focus")
+                        } else {
+                            error
+                        }
+                    })?
+            },
+        };
+        self.web_view_field.replace(Some(WebViewField {
+            web_view,
+            element: element.clone(),
+        }));
+        Ok(element)
     }
 
     pub fn focused_is_off_limits(&self) -> windows::core::Result<bool> {
         unsafe {
-            let element = self.client.GetFocusedElement()?;
+            let element = self.focused_element()?;
             is_off_limits(&element)
         }
     }
@@ -125,7 +195,7 @@ pub struct TextContext {
 impl Automation {
     pub fn text_context(&self, max_chars: i32) -> windows::core::Result<Option<TextContext>> {
         unsafe {
-            let element = self.client.GetFocusedElement()?;
+            let element = self.focused_element()?;
             if is_off_limits(&element)? {
                 return Ok(None);
             }
@@ -156,8 +226,7 @@ impl Automation {
 
     pub fn caret_has_text_ahead(&self) -> bool {
         unsafe {
-            self.client
-                .GetFocusedElement()
+            self.focused_element()
                 .and_then(|element| element_has_text_ahead(&element))
                 .unwrap_or(false)
         }
@@ -165,8 +234,7 @@ impl Automation {
 
     pub fn shows_caret(&self, caret: CaretRect) -> bool {
         unsafe {
-            self.client
-                .GetFocusedElement()
+            self.focused_element()
                 .and_then(|element| element_shows_caret(&element, caret))
                 .unwrap_or(true)
         }
@@ -174,7 +242,7 @@ impl Automation {
 
     pub fn caret(&self) -> Option<CaretRect> {
         unsafe {
-            let element = self.client.GetFocusedElement().ok()?;
+            let element = self.focused_element().ok()?;
             if is_read_only(&element).ok()? {
                 return None;
             }
@@ -373,6 +441,14 @@ mod tests {
     use windows::core::w;
 
     use super::*;
+
+    #[test]
+    fn only_the_window_an_app_embeds_a_web_view_in_is_searched() {
+        assert!(hosts_web_view("Chrome_WidgetWin_0"));
+        assert!(!hosts_web_view("Chrome_WidgetWin_1"));
+        assert!(!hosts_web_view("Chrome_RenderWidgetHostHWND"));
+        assert!(!hosts_web_view("Edit"));
+    }
 
     #[test]
     fn a_frozen_app_is_given_up_on_quickly_and_counts_as_timed_out() {
