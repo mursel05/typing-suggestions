@@ -14,11 +14,11 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCondition, IUIAutomationElement,
-    IUIAutomationTextPattern, IUIAutomationTextPattern2, IUIAutomationTextRange,
-    IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
-    TextUnit_Character, TreeScope_Descendants, UIA_E_TIMEOUT, UIA_HasKeyboardFocusPropertyId,
-    UIA_TextPattern2Id, UIA_TextPatternId, UIA_ValuePatternId,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationTextPattern2, IUIAutomationTextRange, IUIAutomationValuePattern,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
+    TreeScope_Descendants, UIA_E_TIMEOUT, UIA_HasKeyboardFocusPropertyId, UIA_TextPattern2Id,
+    UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ES_PASSWORD, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
@@ -110,7 +110,6 @@ struct WebViewField {
 
 pub struct Automation {
     client: IUIAutomation,
-    has_focus: IUIAutomationCondition,
     web_view_field: RefCell<Option<WebViewField>>,
 }
 
@@ -122,11 +121,8 @@ impl Automation {
             let timeouts: IUIAutomation2 = client.cast()?;
             timeouts.SetConnectionTimeout(ANSWER_TIMEOUT_MS)?;
             timeouts.SetTransactionTimeout(ANSWER_TIMEOUT_MS)?;
-            let has_focus = client
-                .CreatePropertyCondition(UIA_HasKeyboardFocusPropertyId, &VARIANT::from(true))?;
             Ok(Self {
                 client,
-                has_focus,
                 web_view_field: RefCell::new(None),
             })
         }
@@ -151,9 +147,13 @@ impl Automation {
         let element = match known {
             Some(element) => element,
             None => unsafe {
+                let has_focus = self.client.CreatePropertyCondition(
+                    UIA_HasKeyboardFocusPropertyId,
+                    &VARIANT::from(true),
+                )?;
                 self.client
                     .ElementFromHandle(web_view)?
-                    .FindFirst(TreeScope_Descendants, &self.has_focus)
+                    .FindFirst(TreeScope_Descendants, &has_focus)
                     .map_err(|error| {
                         if error.code().is_ok() {
                             windows::core::Error::new(E_FAIL, "nothing in the web view has focus")
