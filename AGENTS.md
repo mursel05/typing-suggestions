@@ -19,6 +19,7 @@ This repository is public. Do not commit roadmaps or plans (`docs/ROADMAP.md` is
 | `crates/engine` | any | `Session` (typed text and learning policy), config, paths, language pack files, update/version logic, stats |
 | `crates/app` | Windows | Package `typing-suggestions`: hooks, focus, caret, overlay, injection, tray, settings, IPC, updater, CLI, and the `tsg` wrapper (`src/bin/tsg.rs`) |
 | `installer/` | Windows | Inno Setup script |
+| `site/` | any | Website and promo video ([site/README.md](site/README.md)); `site/engine` builds `engine` for WebAssembly, outside the workspace |
 | `tools/nwp/` | any | PyTorch training, evaluation and data preparation |
 | `tools/icon/` | any | Regenerates `assets/icon` |
 

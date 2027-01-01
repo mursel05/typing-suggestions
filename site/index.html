@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Typing Suggestions: press Tab in every Windows app</title>
+    <meta name="description" content="Free, offline word and phrase suggestions for Windows. Gray ghost text appears after your caret. Press Tab to accept it." />
+    <meta name="theme-color" content="#070b14" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Typing Suggestions" />
+    <meta property="og:description" content="Free, offline ghost-text suggestions for Windows. Press Tab to accept." />
+    <link rel="icon" type="image/svg+xml" href="./tsg.svg" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="nav">
+      <a class="brand" href="#top"><img src="./tsg.svg" alt="" width="28" height="28" />Typing Suggestions</a>
+      <nav aria-label="Primary">
+        <a href="#try">Try it</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#keys">Keys</a>
+        <a href="https://github.com/mursel05/typing-suggestions">GitHub</a>
+      </nav>
+      <a class="button button-quiet" href="#download">Download</a>
+    </header>
+    <div class="progress" aria-hidden="true"></div>
+
+    <main id="main">
+      <section class="hero" id="top">
+        <canvas class="hero-canvas" aria-hidden="true"></canvas>
+        <div class="hero-copy">
+          <p class="eyebrow">Free and offline · Windows 10 and 11</p>
+          <h1>
+            <span class="line">You type half.</span>
+            <span class="line ghost-line">It types the rest.</span>
+          </h1>
+          <p class="lede">Gray suggestions appear right after your caret, in the apps you already write in. Press <kbd>Tab</kbd> and they are yours.</p>
+          <div class="actions">
+            <a class="button button-primary magnetic" href="https://github.com/mursel05/typing-suggestions/releases/latest">Download for Windows <span aria-hidden="true">→</span></a>
+            <a class="button button-quiet magnetic" href="#try">Try it in your browser</a>
+          </div>
+        </div>
+        <p class="hero-typing" aria-hidden="true"><span class="typed"></span><span class="caret"></span><span class="ghost"></span></p>
+      </section>
+
+      <section class="marquee" aria-hidden="true">
+        <div class="marquee-row" data-direction="-1"><span>looking forw<i>ard to</i> · thank <i>you</i> · let me kn<i>ow</i> · see you tom<i>orrow</i> · </span></div>
+        <div class="marquee-row" data-direction="1"><span>have a gr<i>eat</i> · I will be ha<i>ppy</i> · next week<i>end</i> · any quest<i>ions</i> · </span></div>
+      </section>
+
+      <section class="story" aria-label="How it works">
+        <div class="story-stage">
+          <ol class="story-steps">
+            <li data-step="0"><b>01</b> Type</li>
+            <li data-step="1"><b>02</b> See it</li>
+            <li data-step="2"><b>03</b> Press Tab</li>
+          </ol>
+          <p class="story-text" aria-label="Thank you for your email. I am looking forward to seeing you next week."></p>
+          <div class="story-key" aria-hidden="true"><span>Tab</span><span>⇥</span></div>
+          <p class="story-score"><strong class="story-saved">0</strong> keys you did not press</p>
+        </div>
+      </section>
+
+      <section class="apps">
+        <div class="apps-heading">
+          <p class="eyebrow">System-wide</p>
+          <h2>Not a plugin.<br />It follows your caret.</h2>
+        </div>
+        <div class="apps-track">
+          <article class="window" data-typed="Please let me kn" data-ghost="ow">
+            <header><span>Notes</span></header>
+            <div class="window-body mono"></div>
+          </article>
+          <article class="window" data-typed="Running late, see you tom" data-ghost="orrow">
+            <header><span>Chat</span></header>
+            <div class="window-body bubble"></div>
+          </article>
+          <article class="window" data-typed="Thank you for your em" data-ghost="ail">
+            <header><span>Mail</span></header>
+            <div class="window-body"></div>
+          </article>
+          <article class="window" data-typed="I am looking forw" data-ghost="ard to">
+            <header><span>Web form</span></header>
+            <div class="window-body field"></div>
+          </article>
+          <article class="window window-quiet">
+            <header><span>Password field</span></header>
+            <div class="window-body"><div class="password">••••••••••</div><p>Nothing suggested. Nothing learned.</p></div>
+          </article>
+        </div>
+        <p class="apps-note">Terminals, code editors, password managers and remote desktop are off by default. You choose the list.</p>
+      </section>
+
+      <section class="try" id="try">
+        <div class="section-heading reveal">
+          <p class="eyebrow">Live, not a video</p>
+          <h2>This is the real engine.</h2>
+          <p class="lede">The same Rust code and English model as the Windows app, compiled to WebAssembly. It runs inside this tab, so what you type is never sent anywhere.</p>
+        </div>
+        <div class="playground reveal">
+          <div class="playground-bar"><span class="status" role="status">Loading the engine…</span><span class="saved">Keys saved: <strong>0</strong></span></div>
+          <div class="meter" aria-hidden="true"><div></div></div>
+          <div class="editor">
+            <div class="mirror" aria-hidden="true"></div>
+            <textarea aria-label="Type here to try suggestions" placeholder="Start typing in English, for example: Thank you for your em" maxlength="600" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" disabled></textarea>
+          </div>
+          <div class="playground-keys">
+            <button type="button" data-action="accept" disabled><kbd>Tab</kbd> Accept</button>
+            <button type="button" data-action="word" disabled><kbd>Ctrl →</kbd> One word</button>
+            <button type="button" data-action="cycle" disabled><kbd>Ctrl Space</kbd> Next idea</button>
+            <button type="button" data-action="dismiss" disabled><kbd>Esc</kbd> Dismiss</button>
+            <button type="button" data-action="demo" disabled>Type it for me</button>
+          </div>
+        </div>
+        <p class="footnote">The app also learns your own words and phrases as you type. This demo does not learn.</p>
+      </section>
+
+      <section class="privacy" id="privacy">
+        <canvas class="privacy-canvas" aria-hidden="true"></canvas>
+        <div class="section-heading reveal">
+          <p class="eyebrow">Private by design</p>
+          <h2>Your words stay home.</h2>
+          <p class="lede">No account. No cloud. No telemetry. The only network requests are downloads from this project's GitHub releases.</p>
+        </div>
+        <ul class="facts">
+          <li class="reveal"><h3>Learns on your PC</h3><p>The personal model is a file in your Windows profile, encrypted with Windows DPAPI by default.</p></li>
+          <li class="reveal"><h3>Looks away from passwords</h3><p>Nothing is suggested or learned in detected password fields, read-only fields or blocked apps.</p></li>
+          <li class="reveal"><h3>Skips long numbers</h3><p>Runs of 6 or more digits, like card numbers and one-time codes, are never learned.</p></li>
+          <li class="reveal"><h3>Open to inspect</h3><p>MIT-licensed Rust. A test fails the build if networking code appears outside the updater.</p></li>
+        </ul>
+        <p class="footnote"><a href="https://github.com/mursel05/typing-suggestions/blob/main/PRIVACY.md">Read the privacy policy</a></p>
+      </section>
+
+      <section class="keys" id="keys">
+        <div class="section-heading reveal">
+          <p class="eyebrow">Five moves</p>
+          <h2>Your hands never leave the keyboard.</h2>
+        </div>
+        <ul class="key-list">
+          <li><div class="keycaps"><kbd data-code="Tab">Tab</kbd></div><p>Accept the whole suggestion</p></li>
+          <li><div class="keycaps"><kbd data-code="ControlLeft ControlRight">Ctrl</kbd><kbd data-code="ArrowRight">→</kbd></div><p>Accept only the next word</p></li>
+          <li><div class="keycaps"><kbd data-code="ControlLeft ControlRight">Ctrl</kbd><kbd data-code="Space">Space</kbd></div><p>Show another candidate</p></li>
+          <li><div class="keycaps"><kbd data-code="Escape">Esc</kbd></div><p>Dismiss it</p></li>
+          <li><div class="keycaps"><kbd data-code="ShiftLeft ShiftRight">Shift</kbd><kbd data-code="Escape">Esc</kbd></div><p>Never suggest that word again</p></li>
+        </ul>
+      </section>
+
+      <section class="download" id="download">
+        <div class="download-inner">
+          <h2 class="download-title">Stop typing<br />the whole word.</h2>
+          <a class="button button-primary button-large magnetic" href="https://github.com/mursel05/typing-suggestions/releases/latest">Download v%APP_VERSION% <span aria-hidden="true">→</span></a>
+          <p>Free · about 10 MB · no admin rights · English built in</p>
+          <p class="footnote">The installer is not code-signed yet, so Windows SmartScreen may warn you. Choose “More info”, then “Run anyway”.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Typing Suggestions · MIT License</span>
+      <a href="https://github.com/mursel05/typing-suggestions">Source</a>
+      <a href="https://github.com/mursel05/typing-suggestions/issues">Report a problem</a>
+      <a href="https://github.com/mursel05/typing-suggestions/blob/main/THIRD_PARTY_NOTICES.md">Data credits</a>
+    </footer>
+  </body>
+</html>

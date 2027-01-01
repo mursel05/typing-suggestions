@@ -8,6 +8,8 @@ Type, see gray ghost text after the caret, and press **Tab** to accept all of it
 
 Fully offline: a personal n-gram model learns from what you type and never leaves your machine.
 
+**[Website with a live demo](https://mursel05.github.io/typing-suggestions/)**
+
 ![Typing in Notepad: gray suggestions appear after the caret, Tab accepts them, Ctrl+Right accepts one word, and a misspelled word is corrected](assets/demo.gif)
 
 ## Install
