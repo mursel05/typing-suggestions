@@ -167,10 +167,11 @@ struct NextWord {
     probability: f64,
 }
 
-#[derive(Debug)]
-struct Continuation {
-    text: String,
-    confidence: f64,
+struct TypedWord<'a> {
+    head: &'a str,
+    partial: &'a str,
+    prefix: &'a str,
+    previous: Option<&'a str>,
 }
 
 #[derive(Debug)]
@@ -396,19 +397,17 @@ impl Predictor {
         let ranking = self.rank_completions(&prefix, ids, previous.as_deref(), &prior, 1);
         let completion = self.complete_word(context.partial, &prefix, &ranking);
         let head = &before_caret[..before_caret.len() - context.partial.len()];
-        if let Some(continuation) = self.continue_after_word(
+        let typed = TypedWord {
             head,
-            context.partial,
-            &prefix,
-            ids,
-            previous.as_deref(),
-            &prior,
-            &ranking,
-        ) && completion
+            partial: context.partial,
+            prefix: &prefix,
+            previous: previous.as_deref(),
+        };
+        let to_beat = completion
             .as_ref()
-            .is_none_or(|completion| continuation.confidence > completion.confidence)
-        {
-            return Some(Suggestion::append(continuation.text));
+            .map_or(0.0, |completion| completion.confidence);
+        if let Some(text) = self.continue_after_word(&typed, ids, &prior, &ranking, to_beat) {
+            return Some(Suggestion::append(text));
         }
         let Some(completion) = completion else {
             let likely_name = !context.previous.is_empty()
@@ -446,40 +445,45 @@ impl Predictor {
 
     fn continue_after_word(
         &self,
-        head: &str,
-        partial: &str,
-        prefix: &str,
+        typed: &TypedWord,
         ids: ContextIds,
-        previous: Option<&str>,
         prior: &Prior,
         ranking: &Ranking,
-    ) -> Option<Continuation> {
-        let id = self.model.id(prefix);
-        let plain_word = partial.chars().all(|c| c.is_alphabetic() || is_joiner(c));
-        if !plain_word || is_shouting(partial) || ranking.total <= 0.0 || !self.is_known(prefix, id)
+        to_beat: f64,
+    ) -> Option<String> {
+        let id = self.model.id(typed.prefix);
+        let plain_word = typed
+            .partial
+            .chars()
+            .all(|c| c.is_alphabetic() || is_joiner(c));
+        if !plain_word
+            || is_shouting(typed.partial)
+            || ranking.total <= 0.0
+            || !self.is_known(typed.prefix, id)
         {
             return None;
         }
-        let finished = (self.score(ids, prefix, id, previous, prior) / ranking.total).min(1.0);
+        let score = self.score(ids, typed.prefix, id, typed.previous, prior);
+        let finished = (score / ranking.total).min(1.0);
         let personal_min = self.config.next_word_min_probability / finished;
         let neural_min = self.config.neural_next_word_min_probability / finished;
-        if personal_min > 1.0 && neural_min > 1.0 {
+        if finished <= to_beat || (personal_min > 1.0 && neural_min > 1.0) {
             return None;
         }
-        let mut words = self.context_keys(head);
-        words.push(prefix.to_owned());
+        let mut words = self.context_keys(typed.head);
+        words.push(typed.prefix.to_owned());
         let after_word = ContextIds {
             first: ids.second,
             second: id,
         };
         let next = self.likeliest_next_word(after_word, &words, prior, personal_min, neural_min)?;
+        if finished * next.probability <= to_beat {
+            return None;
+        }
         let mut text = format!(" {}", next.display);
         words.push(next.key);
         self.extend_phrase(&mut text, id, next.id, words, prior, false);
-        Some(Continuation {
-            text,
-            confidence: finished * next.probability,
-        })
+        Some(text)
     }
 
     fn likeliest_next_word(
