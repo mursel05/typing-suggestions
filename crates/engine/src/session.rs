@@ -283,8 +283,10 @@ impl Session {
             return None;
         }
         let text = self.suggestion.as_deref()?;
-        let (word, rest) = text.split_once(' ')?;
-        let word = format!("{word} ");
+        let words = text.trim_start_matches(' ');
+        let leading = &text[..text.len() - words.len()];
+        let (word, rest) = words.split_once(' ')?;
+        let word = format!("{leading}{word} ");
         let rest = rest.to_owned();
         self.buffer.push_str(&word);
         self.trim_buffer();
@@ -302,8 +304,13 @@ impl Session {
         let Some(text) = self.suggestion.as_deref() else {
             return;
         };
-        let first = text.split(' ').next().unwrap_or(text);
-        let word = if self.erase > 0 {
+        let starts_new_word = text.starts_with(' ');
+        let first = text
+            .trim_start_matches(' ')
+            .split(' ')
+            .next()
+            .unwrap_or_default();
+        let word = if self.erase > 0 || starts_new_word {
             first.to_owned()
         } else {
             format!("{}{first}", trailing_partial(&self.buffer))
@@ -630,6 +637,31 @@ mod tests {
         );
         assert_eq!(session.buffer(), "typing suggestions rock hard");
         assert_eq!(session.suggestion(), None);
+    }
+
+    #[test]
+    fn accept_word_keeps_the_space_before_a_suggested_next_word() {
+        let mut session = session_with(&["typing suggestions rock hard"; 3]);
+        type_text(&mut session, "typing suggestions");
+        assert_eq!(session.suggestion(), Some(" rock hard"));
+        let injected = session.handle(Input::AcceptWord);
+        assert_eq!(
+            injected.map(|accepted| accepted.text).as_deref(),
+            Some(" rock ")
+        );
+        assert_eq!(session.buffer(), "typing suggestions rock ");
+        assert_eq!(session.suggestion(), Some("hard"));
+    }
+
+    #[test]
+    fn forgetting_a_suggested_next_word_keeps_the_typed_word() {
+        let mut session = session_with(&["thank you"; 4]);
+        type_text(&mut session, "thank");
+        assert_eq!(session.suggestion(), Some(" you"));
+        session.handle(Input::Forget);
+        assert_eq!(session.take_forgotten(), vec!["you".to_owned()]);
+        assert_eq!(seen(&session, "you"), 0);
+        assert_eq!(seen(&session, "thank"), 4);
     }
 
     #[test]

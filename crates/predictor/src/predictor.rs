@@ -12,12 +12,12 @@ use crate::lexicon::{Lexicon, display_form};
 use crate::model::{BOS, Model, Successors, WordId};
 use crate::neural::{Distribution, NextWordModel};
 use crate::rules::Rules;
-use crate::tokenize::{Token, recent_words, sentence_words, split_context, tokenize};
+use crate::tokenize::{Token, is_joiner, recent_words, sentence_words, split_context, tokenize};
 
 const MAX_COMPLETION_SCAN: usize = 4096;
 const DICTIONARY_PRIOR_WEIGHT: f64 = 20_000.0;
 const SHORT_PREFIX_CHARS: usize = 3;
-const MIN_PREFIX_CHARS: usize = 2;
+const MIN_PREFIX_CHARS: usize = 1;
 const TYPO_MIN_PREFIX_CHARS: usize = 4;
 const NEURAL_WEIGHT: f64 = 0.8;
 const NEURAL_COMPLETIONS: usize = 8;
@@ -34,6 +34,7 @@ pub struct PredictorConfig {
     pub min_suffix_chars: usize,
     pub min_word_count: u32,
     pub min_confidence: f64,
+    pub first_letter_confidence: f64,
     pub short_prefix_confidence: f64,
     pub next_word_min_probability: f64,
     pub phrase_min_probability: f64,
@@ -55,6 +56,7 @@ impl Default for PredictorConfig {
             min_suffix_chars: 2,
             min_word_count: 2,
             min_confidence: 0.25,
+            first_letter_confidence: 0.35,
             short_prefix_confidence: 0.45,
             next_word_min_probability: 0.4,
             phrase_min_probability: 0.55,
@@ -66,7 +68,7 @@ impl Default for PredictorConfig {
             never_suggest: Vec::new(),
             sentence_opener_min_probability: 0.5,
             neural: true,
-            neural_next_word_min_probability: 0.5,
+            neural_next_word_min_probability: 0.37,
             neural_phrase_min_probability: 0.65,
         }
     }
@@ -147,6 +149,28 @@ struct RankedCompletion {
 struct Ranking {
     ranked: Vec<RankedCompletion>,
     total: f64,
+}
+
+#[derive(Debug)]
+struct Completion {
+    id: Option<WordId>,
+    key: String,
+    suffix: String,
+    confidence: f64,
+}
+
+#[derive(Debug)]
+struct NextWord {
+    id: Option<WordId>,
+    key: String,
+    display: String,
+    probability: f64,
+}
+
+#[derive(Debug)]
+struct Continuation {
+    text: String,
+    confidence: f64,
 }
 
 #[derive(Debug)]
@@ -348,30 +372,45 @@ impl Predictor {
                 return None;
             };
             let prior = self.prior(before_caret, "");
-            let (id, key, mut text) = match self.next_word(ids, min_probability) {
-                Some(first) => (
-                    Some(first),
-                    self.model.key(first).to_owned(),
-                    self.model.display(first).to_owned(),
-                ),
-                None => {
-                    let (key, display) = self.neural_next_word(&prior)?;
-                    (self.model.id(&key), key, display)
-                }
+            let mut words = self.context_keys(before_caret);
+            let next = self.likeliest_next_word(
+                ids,
+                &words,
+                &prior,
+                min_probability,
+                self.config.neural_next_word_min_probability,
+            )?;
+            let mut text = if context.after_sentence_end {
+                self.capitalize(&next.display)
+            } else {
+                next.display
             };
-            if context.after_sentence_end {
-                text = self.capitalize(&text);
-            }
-            let words = self.sentence_keys(before_caret, &key);
-            self.extend_phrase(&mut text, ids.second, id, words, &prior, false);
+            words.push(next.key);
+            self.extend_phrase(&mut text, ids.second, next.id, words, &prior, false);
             return Some(Suggestion::append(text));
         }
 
         let previous = context.previous.last().map(|word| fold_case(word));
         let prior = self.prior(before_caret, context.partial);
-        let Some((word, key, suffix)) =
-            self.complete_word(context.partial, ids, previous.as_deref(), &prior)
-        else {
+        let prefix = self.fold_typed(context.partial, &prior.mix);
+        let ranking = self.rank_completions(&prefix, ids, previous.as_deref(), &prior, 1);
+        let completion = self.complete_word(context.partial, &prefix, &ranking);
+        let head = &before_caret[..before_caret.len() - context.partial.len()];
+        if let Some(continuation) = self.continue_after_word(
+            head,
+            context.partial,
+            &prefix,
+            ids,
+            previous.as_deref(),
+            &prior,
+            &ranking,
+        ) && completion
+            .as_ref()
+            .is_none_or(|completion| continuation.confidence > completion.confidence)
+        {
+            return Some(Suggestion::append(continuation.text));
+        }
+        let Some(completion) = completion else {
             let likely_name = !context.previous.is_empty()
                 && context
                     .partial
@@ -392,18 +431,87 @@ impl Predictor {
                 erase: context.partial.chars().count(),
             });
         };
-        let mut text = suffix;
-        let head = &before_caret[..before_caret.len() - context.partial.len()];
-        let words = self.sentence_keys(head, &key);
+        let mut text = completion.suffix;
+        let words = self.sentence_keys(head, &completion.key);
         self.extend_phrase(
             &mut text,
             ids.second,
-            word,
+            completion.id,
             words,
             &prior,
             is_shouting(context.partial),
         );
         Some(Suggestion::append(text))
+    }
+
+    fn continue_after_word(
+        &self,
+        head: &str,
+        partial: &str,
+        prefix: &str,
+        ids: ContextIds,
+        previous: Option<&str>,
+        prior: &Prior,
+        ranking: &Ranking,
+    ) -> Option<Continuation> {
+        let id = self.model.id(prefix);
+        let plain_word = partial.chars().all(|c| c.is_alphabetic() || is_joiner(c));
+        if !plain_word || is_shouting(partial) || ranking.total <= 0.0 || !self.is_known(prefix, id)
+        {
+            return None;
+        }
+        let finished = (self.score(ids, prefix, id, previous, prior) / ranking.total).min(1.0);
+        let personal_min = self.config.next_word_min_probability / finished;
+        let neural_min = self.config.neural_next_word_min_probability / finished;
+        if personal_min > 1.0 && neural_min > 1.0 {
+            return None;
+        }
+        let mut words = self.context_keys(head);
+        words.push(prefix.to_owned());
+        let after_word = ContextIds {
+            first: ids.second,
+            second: id,
+        };
+        let next = self.likeliest_next_word(after_word, &words, prior, personal_min, neural_min)?;
+        let mut text = format!(" {}", next.display);
+        words.push(next.key);
+        self.extend_phrase(&mut text, id, next.id, words, prior, false);
+        Some(Continuation {
+            text,
+            confidence: finished * next.probability,
+        })
+    }
+
+    fn likeliest_next_word(
+        &self,
+        ids: ContextIds,
+        words: &[String],
+        prior: &Prior,
+        personal_min: f64,
+        neural_min: f64,
+    ) -> Option<NextWord> {
+        if let Some((id, probability)) = self.next_word(ids, personal_min) {
+            return Some(NextWord {
+                id: Some(id),
+                key: self.model.key(id).to_owned(),
+                display: self.model.display(id).to_owned(),
+                probability,
+            });
+        }
+        let neural = prior.neural.first()?;
+        let distribution = neural.model.distribution(words);
+        let (key, probability) = neural.model.top_word(&distribution)?;
+        let probability = f64::from(probability);
+        if probability < neural_min || self.suppressed.contains(&key) {
+            return None;
+        }
+        let id = self.model.id(&key);
+        Some(NextWord {
+            display: self.display(&key, id),
+            id,
+            key,
+            probability,
+        })
     }
 
     fn correct_word(
@@ -458,10 +566,7 @@ impl Predictor {
         if total <= 0.0 || score / total < TYPO_MIN_SHARE {
             return None;
         }
-        let display = match id {
-            Some(id) if self.model.has_forms(id) => self.model.display(id).to_owned(),
-            _ => display_form(&key),
-        };
+        let display = self.display(&key, id);
         Some(if is_shouting(partial) {
             self.shout(&key, &display)
         } else if partial.chars().next().is_some_and(char::is_uppercase) {
@@ -554,15 +659,6 @@ impl Predictor {
                 .any(|id| self.model.count(id) >= self.config.min_word_count)
     }
 
-    fn neural_next_word(&self, prior: &Prior) -> Option<(String, String)> {
-        let neural = prior.neural.first()?;
-        self.neural_top(
-            &neural.model,
-            &neural.distribution,
-            self.config.neural_next_word_min_probability,
-        )
-    }
-
     fn neural_top(
         &self,
         model: &NextWordModel,
@@ -573,19 +669,25 @@ impl Predictor {
         if f64::from(probability) < min_probability || self.suppressed.contains(&key) {
             return None;
         }
-        let display = match self.model.id(&key) {
-            Some(id) if self.model.has_forms(id) => self.model.display(id).to_owned(),
-            _ => display_form(&key),
-        };
+        let display = self.display(&key, self.model.id(&key));
         Some((key, display))
     }
 
+    fn display(&self, key: &str, id: Option<WordId>) -> String {
+        match id {
+            Some(id) if self.model.has_forms(id) => self.model.display(id).to_owned(),
+            _ => display_form(key),
+        }
+    }
+
+    fn context_keys(&self, head: &str) -> Vec<String> {
+        sentence_words(head).into_iter().map(fold_case).collect()
+    }
+
     fn sentence_keys(&self, head: &str, completed: &str) -> Vec<String> {
-        sentence_words(head)
-            .into_iter()
-            .map(fold_case)
-            .chain(std::iter::once(completed.to_owned()))
-            .collect()
+        let mut keys = self.context_keys(head);
+        keys.push(completed.to_owned());
+        keys
     }
 
     fn prior(&self, before_caret: &str, partial: &str) -> Prior {
@@ -653,15 +755,21 @@ impl Predictor {
         }
         let count = id.map_or(0.0, |id| f64::from(self.model.count(id)));
         let observed = self.model.total() as f64;
-        let mut dictionary = self.dictionary.conditional(&prior.mix, previous, key);
-        for neural in &prior.neural {
-            if let Some(probability) = neural.model.probability(&neural.distribution, key) {
-                let base = self
-                    .dictionary
-                    .conditional_in(neural.language, previous, key);
-                dictionary += neural.weight * NEURAL_WEIGHT * (probability - base);
+        let mut dictionary = 0.0;
+        let mut adjustment = 0.0;
+        for (language, weight, conditional) in
+            self.dictionary.conditionals(&prior.mix, previous, key)
+        {
+            dictionary += weight * conditional;
+            for neural in &prior.neural {
+                if language == Some(neural.language)
+                    && let Some(probability) = neural.model.probability(&neural.distribution, key)
+                {
+                    adjustment += neural.weight * NEURAL_WEIGHT * (probability - conditional);
+                }
             }
         }
+        dictionary += adjustment;
         (count + DICTIONARY_PRIOR_WEIGHT * dictionary.max(0.0))
             / (observed + DICTIONARY_PRIOR_WEIGHT)
     }
@@ -697,6 +805,7 @@ impl Predictor {
         ids: ContextIds,
         previous: Option<&str>,
         prior: &Prior,
+        keep: usize,
     ) -> Ranking {
         let prefix_chars = prefix.chars().count();
         if prefix_chars < MIN_PREFIX_CHARS {
@@ -760,36 +869,38 @@ impl Predictor {
                 ranked.push(RankedCompletion { key, id, score });
             }
         }
-        ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.key.cmp(&b.key)));
+        let best_first = |a: &RankedCompletion, b: &RankedCompletion| {
+            b.score.total_cmp(&a.score).then_with(|| a.key.cmp(&b.key))
+        };
+        if ranked.len() > keep {
+            ranked.select_nth_unstable_by(keep, best_first);
+            ranked.truncate(keep);
+        }
+        ranked.sort_by(best_first);
         Ranking { ranked, total }
     }
 
-    fn complete_word(
-        &self,
-        partial: &str,
-        ids: ContextIds,
-        previous: Option<&str>,
-        prior: &Prior,
-    ) -> Option<(Option<WordId>, String, String)> {
-        let prefix = self.fold_typed(partial, &prior.mix);
-        let prefix_chars = prefix.chars().count();
-        let Ranking { ranked, total } = self.rank_completions(&prefix, ids, previous, prior);
-        let best = ranked.first()?;
-        let required = if prefix_chars <= SHORT_PREFIX_CHARS {
-            self.config
-                .short_prefix_confidence
-                .max(self.config.min_confidence)
-        } else {
-            self.config.min_confidence
-        };
-        if total <= 0.0 || best.score / total < required {
+    fn complete_word(&self, partial: &str, prefix: &str, ranking: &Ranking) -> Option<Completion> {
+        let best = ranking.ranked.first()?;
+        let required = match prefix.chars().count() {
+            1 => self.config.first_letter_confidence,
+            chars if chars <= SHORT_PREFIX_CHARS => self.config.short_prefix_confidence,
+            _ => self.config.min_confidence,
+        }
+        .max(self.config.min_confidence);
+        if ranking.total <= 0.0 {
             return None;
         }
-        Some((
-            best.id,
-            best.key.clone(),
-            self.suffix(partial, &prefix, &best.key, best.id),
-        ))
+        let confidence = best.score / ranking.total;
+        if confidence < required {
+            return None;
+        }
+        Some(Completion {
+            id: best.id,
+            key: best.key.clone(),
+            suffix: self.suffix(partial, prefix, &best.key, best.id),
+            confidence,
+        })
     }
 
     pub fn alternatives(&self, before_caret: &str, limit: usize) -> Vec<String> {
@@ -802,19 +913,15 @@ impl Predictor {
         let prior = self.prior(before_caret, context.partial);
         let prefix = self.fold_typed(context.partial, &prior.mix);
         let Ranking { ranked, .. } =
-            self.rank_completions(&prefix, ids, previous.as_deref(), &prior);
+            self.rank_completions(&prefix, ids, previous.as_deref(), &prior, limit);
         ranked
             .into_iter()
-            .take(limit)
             .map(|completion| self.suffix(context.partial, &prefix, &completion.key, completion.id))
             .collect()
     }
 
     fn suffix(&self, partial: &str, prefix: &str, key: &str, id: Option<WordId>) -> String {
-        let display = match id {
-            Some(id) if self.model.has_forms(id) => self.model.display(id).to_owned(),
-            _ => display_form(key),
-        };
+        let display = self.display(key, id);
         let source = if display.chars().count() == key.chars().count() {
             display.as_str()
         } else {
@@ -828,7 +935,7 @@ impl Predictor {
         }
     }
 
-    fn next_word(&self, ids: ContextIds, min_probability: f64) -> Option<WordId> {
+    fn next_word(&self, ids: ContextIds, min_probability: f64) -> Option<(WordId, f64)> {
         let bigram = self.bigram(ids)?;
         let trigram = self.trigram(ids);
         let pool = trigram.unwrap_or(bigram);
@@ -849,7 +956,6 @@ impl Predictor {
             })
             .filter(|&(_, probability)| probability >= min_probability)
             .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(id, _)| id)
     }
 
     fn extend_phrase(
@@ -890,7 +996,7 @@ impl Predictor {
         words: &[String],
         neural: Option<&NextWordModel>,
     ) -> Option<(Option<WordId>, String, String)> {
-        if let Some(next) = self.next_word(ids, self.config.phrase_min_probability) {
+        if let Some((next, _)) = self.next_word(ids, self.config.phrase_min_probability) {
             return Some((
                 Some(next),
                 self.model.key(next).to_owned(),
@@ -1233,6 +1339,50 @@ mod tests {
     fn predicts_next_word_after_space() {
         let predictor = trained(&["thank you very much"; 4]);
         assert_eq!(suggest(&predictor, "thank "), Some("you very much".into()));
+    }
+
+    #[test]
+    fn suggests_the_next_word_right_after_a_finished_word() {
+        let predictor = trained(&["thank you very much"; 4]);
+        assert_eq!(
+            suggest(&predictor, "thank").as_deref(),
+            Some(" you very much")
+        );
+    }
+
+    #[test]
+    fn finishes_the_word_or_starts_the_next_whichever_is_likelier() {
+        let mostly_finished = trained(&[
+            "report ready",
+            "report ready",
+            "report ready",
+            "report ready",
+            "reporting now",
+        ]);
+        assert_eq!(
+            suggest(&mostly_finished, "report").as_deref(),
+            Some(" ready")
+        );
+        let mostly_longer = trained(&[
+            "report ready",
+            "report ready",
+            "reporting now",
+            "reporting now",
+            "reporting now",
+            "reporting now",
+        ]);
+        assert_eq!(
+            suggest(&mostly_longer, "report").as_deref(),
+            Some("ing now")
+        );
+    }
+
+    #[test]
+    fn completes_after_one_letter_only_when_the_word_is_clear() {
+        let clear = trained(&["zebra crossing"; 3]);
+        assert_eq!(suggest(&clear, "z").as_deref(), Some("ebra crossing"));
+        let ambiguous = trained(&["apple", "apple", "avocado", "avocado", "apricot", "apricot"]);
+        assert_eq!(suggest(&ambiguous, "a"), None);
     }
 
     #[test]
