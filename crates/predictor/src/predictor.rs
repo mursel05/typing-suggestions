@@ -18,6 +18,7 @@ const MAX_COMPLETION_SCAN: usize = 4096;
 const DICTIONARY_PRIOR_WEIGHT: f64 = 20_000.0;
 const SHORT_PREFIX_CHARS: usize = 3;
 const MIN_PREFIX_CHARS: usize = 1;
+const SUFFIX_MIN_PREFIX_CHARS: usize = 2;
 const TYPO_MIN_PREFIX_CHARS: usize = 4;
 const NEURAL_WEIGHT: f64 = 0.8;
 const NEURAL_COMPLETIONS: usize = 8;
@@ -130,6 +131,7 @@ struct NeuralPrior {
 struct Prior {
     mix: LanguageMix,
     neural: Vec<NeuralPrior>,
+    expand_suffixes: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -722,7 +724,11 @@ impl Predictor {
                 })
             })
             .collect();
-        Prior { mix, neural }
+        Prior {
+            mix,
+            neural,
+            expand_suffixes: partial.chars().count() >= SUFFIX_MIN_PREFIX_CHARS,
+        }
     }
 
     fn context_ids(&self, previous: &[&str]) -> ContextIds {
@@ -765,10 +771,17 @@ impl Predictor {
             self.dictionary.conditionals(&prior.mix, previous, key)
         {
             dictionary += weight * conditional;
-            for neural in &prior.neural {
-                if language == Some(neural.language)
-                    && let Some(probability) = neural.model.probability(&neural.distribution, key)
-                {
+            for neural in prior
+                .neural
+                .iter()
+                .filter(|neural| language == Some(neural.language))
+            {
+                let probability = if prior.expand_suffixes {
+                    neural.model.probability(&neural.distribution, key)
+                } else {
+                    neural.model.rough_probability(&neural.distribution, key)
+                };
+                if let Some(probability) = probability {
                     adjustment += neural.weight * NEURAL_WEIGHT * (probability - conditional);
                 }
             }
