@@ -562,6 +562,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn experiment_busy_window_thread() {
+        let (window_sender, window_receiver) = mpsc::channel();
+        let (finish_sender, finish_receiver) = mpsc::channel::<()>();
+        let app = thread::spawn(move || unsafe {
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("Static"),
+                w!("busy"),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            window_sender.send(window.0 as isize).unwrap();
+            thread::sleep(Duration::from_millis(1500));
+            while finish_receiver.try_recv().is_err() {
+                let mut message = MSG::default();
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&message);
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            let _ = DestroyWindow(window);
+        });
+
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        let automation = Automation::new().unwrap();
+        let window = HWND(window_receiver.recv().unwrap() as *mut _);
+        let started = Instant::now();
+        let first = unsafe { automation.client.ElementFromHandle(window) };
+        let first = first
+            .map(|_| "an element".to_owned())
+            .unwrap_or_else(|error| format!("{:#010x} {}", error.code().0, error.message()));
+        println!(
+            "EXPERIMENT first lookup after {:?}: {first}",
+            started.elapsed()
+        );
+        let element = element_from_handle(&automation, window);
+        let name = unsafe { element.CurrentName() }
+            .map(|name| String::from_utf16_lossy(&name))
+            .unwrap_or_default();
+        println!(
+            "EXPERIMENT retried lookup after {:?}: window '{name}'",
+            started.elapsed()
+        );
+        finish_sender.send(()).unwrap();
+        app.join().unwrap();
+    }
+
     fn element_from_handle(automation: &Automation, window: HWND) -> IUIAutomationElement {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {

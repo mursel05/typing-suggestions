@@ -1,0 +1,36 @@
+name: UI Automation retry check (temporary)
+
+on:
+  push:
+    branches: [claude/project-thread-beg7ep]
+    paths: [".github/workflows/stress.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the app tests
+        run: cargo test -p typing-suggestions --bin typing-suggestions --no-run
+      - name: Busy window experiment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $output = cargo test -q -p typing-suggestions --bin typing-suggestions experiment_busy_window_thread -- --nocapture 2>&1 | Out-String
+          Write-Host $output
+          foreach ($line in ($output -split "`n" | Where-Object { $_ -match 'EXPERIMENT|panicked|test result' })) { Write-Host "::notice::$($line.Trim())" }
+      - name: Run the app tests 20 times
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $failures = 0
+          for ($i = 1; $i -le 20; $i++) {
+            $output = cargo test -q -p typing-suggestions --bin typing-suggestions 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { $failures++; Write-Host $output }
+          }
+          Write-Host "::notice::app tests with the retry: $failures of 20 runs failed"
