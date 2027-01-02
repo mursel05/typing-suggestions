@@ -39,7 +39,7 @@ To cut a release, bump `version` in the workspace `Cargo.toml`, then push a matc
 
 ## Teach it your vocabulary
 
-Common English words complete out of the box from a built-in 30k-word dictionary and a small neural next-word model (like a phone keyboard's) that ranks words by the whole sentence so far. Other languages (currently Azerbaijani) are optional downloads: turn one on under **Languages** in Settings. With several languages on, the language of the words you just typed decides which list weighs more. When the next words are very likely ("My na" → `me is`, "looking forw" → `ard to`), the ghost text continues into a short phrase. Your own words and phrases are learned as you type and take priority.
+Common English words complete out of the box from a built-in 30k-word dictionary and a small neural next-word model (like a phone keyboard's) that ranks words by the whole sentence so far. Other languages (currently Azerbaijani) are optional downloads: turn one on under **Languages** in Settings. With several languages on, the language of the words you just typed decides which list weighs more. When the next words are very likely ("My na" → `me is`, "looking forw" → `ard to`), the ghost text continues into a short phrase. A completion can start after the first letter when one word is clearly the likeliest ("Can you h" → `elp me`), and once you have typed a whole word the next one can appear before you press space ("thank" → ` you`). Your own words and phrases are learned as you type and take priority.
 
 Emails, links, @handles, file paths and versions are learned as one word, so after you type `you@example.com` twice it is suggested after a few letters like any other word, and Tab inserts all of it. Long digit runs (6 or more digits, such as card numbers, IBANs, phone numbers and one-time codes) are never learned.
 
@@ -75,7 +75,7 @@ tsg help
 | `blocked_apps` | password managers, terminals, IDEs, RDP | Executables where it stays off |
 | `max_phrase_words` | `3` | Extra words appended after a completion or next word when the model is confident (`0` = single words only) |
 | `min_confidence` | `0.25` | How sure the model must be before showing a completion |
-| `short_prefix_confidence` | `0.45` | Stricter bar when only 2-3 letters are typed (nothing is suggested after 1 letter) |
+| `short_prefix_confidence` | `0.45` | Bar when only 2-3 letters are typed (after 1 letter a built-in bar of 0.35 applies; neither goes below `min_confidence`) |
 | `min_word_count` | `2` | Times a word must be seen before it is suggested |
 | `max_model_ngrams` | `2000000` | Rare n-grams are pruned above this size |
 | `overlay.font_family` / `color` / `opacity` / `font_scale` | `Segoe UI`, `#8c8c8c`, `230`, `0.8` | Ghost text look |
