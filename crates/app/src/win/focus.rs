@@ -488,7 +488,7 @@ mod tests {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
         let automation = Automation::new().unwrap();
         let window = HWND(window_receiver.recv().unwrap() as *mut _);
-        let element = unsafe { automation.client.ElementFromHandle(window) }.unwrap();
+        let element = element_from_handle(&automation, window);
         freeze_sender.send(()).unwrap();
         frozen_receiver.recv().unwrap();
 
@@ -536,7 +536,7 @@ mod tests {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
         let automation = Automation::new().unwrap();
         let window = HWND(window_receiver.recv().unwrap() as *mut _);
-        let element = unsafe { automation.client.ElementFromHandle(window) }.unwrap();
+        let element = element_from_handle(&automation, window);
         let text_ahead_at = |position: usize| unsafe {
             SendMessageW(
                 window,
@@ -560,5 +560,15 @@ mod tests {
             matches!(answers, [Ok(true), Ok(true), Ok(false)]),
             "{answers:?}"
         );
+    }
+
+    fn element_from_handle(automation: &Automation, window: HWND) -> IUIAutomationElement {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match unsafe { automation.client.ElementFromHandle(window) } {
+                Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+                element => break element.unwrap(),
+            }
+        }
     }
 }
