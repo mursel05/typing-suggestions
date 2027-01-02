@@ -178,7 +178,7 @@ function Page {
     if ($start -lt 0 -or $end -lt $start) { return $null }
     return $title.Substring($start, $end - $start + 1) | ConvertFrom-Json
 }
-function Focus-Field($key) { [Native]::Tap($key); Start-Sleep 3 }
+function Focus-Field($key) { [Native]::Tap($key); Start-Sleep -Milliseconds 300; [Native]::TapExtended(0x23); Start-Sleep 3 }
 
 function Browser-Accept($name, $typed, $expected) {
     try {
