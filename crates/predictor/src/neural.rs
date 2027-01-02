@@ -407,15 +407,28 @@ impl NextWordModel {
     }
 
     pub fn probability(&self, distribution: &Distribution, key: &str) -> Option<f64> {
+        self.word_probability(distribution, key, true)
+    }
+
+    pub fn rough_probability(&self, distribution: &Distribution, key: &str) -> Option<f64> {
+        self.word_probability(distribution, key, false)
+    }
+
+    fn word_probability(
+        &self,
+        distribution: &Distribution,
+        key: &str,
+        expand_suffixes: bool,
+    ) -> Option<f64> {
         let pieces = self.split(key)?;
         let stem = distribution.probabilities[pieces.stem];
         let Some(endings) = &self.endings else {
             return Some(f64::from(stem));
         };
-        let suffix = if stem < MIN_EXPANDED_STEM_PROBABILITY {
-            endings.suffix_scores[pieces.suffix].exp()
-        } else {
+        let suffix = if expand_suffixes && stem >= MIN_EXPANDED_STEM_PROBABILITY {
             self.suffix_probabilities(endings, distribution, pieces.stem)[pieces.suffix]
+        } else {
+            endings.suffix_scores[pieces.suffix].exp()
         };
         Some(f64::from(stem * suffix))
     }
@@ -759,6 +772,25 @@ mod tests {
         );
         assert_eq!(words("kitabd"), ["kitabda", "kitabdə"]);
         assert!(words("masa").is_empty());
+    }
+
+    #[test]
+    fn rough_probabilities_skip_the_suffix_distribution() {
+        let model = subword_model();
+        let distribution = model.distribution(&["kitab".to_owned()]);
+        let rough = model.rough_probability(&distribution, "kitablar").unwrap();
+        assert!(rough > 0.0);
+        assert!(distribution.endings.lock().unwrap().is_empty());
+        let exact = model.probability(&distribution, "kitablar").unwrap();
+        assert!(exact > 0.0);
+        assert_eq!(distribution.endings.lock().unwrap().len(), 1);
+
+        let words = NextWordModel::parse(&tiny_model_bytes()).unwrap();
+        let distribution = words.distribution(&["hello".to_owned()]);
+        assert_eq!(
+            words.rough_probability(&distribution, "world"),
+            words.probability(&distribution, "world")
+        );
     }
 
     #[test]

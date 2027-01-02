@@ -50,14 +50,6 @@ impl BaseDictionary {
             .sum()
     }
 
-    pub fn conditional_in(&self, language: Language, previous: Option<&str>, key: &str) -> f64 {
-        self.languages
-            .iter()
-            .zip(&self.lexicons)
-            .find(|(candidate, _)| **candidate == Some(language))
-            .map_or(0.0, |(_, lexicon)| lexicon.conditional(previous, key))
-    }
-
     pub fn is_empty(&self) -> bool {
         self.lexicons.is_empty()
     }
@@ -88,11 +80,22 @@ impl BaseDictionary {
     }
 
     pub fn conditional(&self, mix: &LanguageMix, previous: Option<&str>, key: &str) -> f64 {
-        self.lexicons
-            .iter()
-            .zip(&mix.0)
-            .map(|(lexicon, weight)| weight * lexicon.conditional(previous, key))
+        self.conditionals(mix, previous, key)
+            .map(|(_, weight, conditional)| weight * conditional)
             .sum()
+    }
+
+    pub fn conditionals<'a>(
+        &'a self,
+        mix: &'a LanguageMix,
+        previous: Option<&'a str>,
+        key: &'a str,
+    ) -> impl Iterator<Item = (Option<Language>, f64, f64)> + 'a {
+        self.languages.iter().zip(&self.lexicons).zip(&mix.0).map(
+            move |((language, lexicon), weight)| {
+                (*language, *weight, lexicon.conditional(previous, key))
+            },
+        )
     }
 
     pub fn contains(&self, key: &str) -> bool {
